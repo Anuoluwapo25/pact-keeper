@@ -1,183 +1,91 @@
-# Uniswap v4 Hook Template
+# PactLiquidity
 
-**A template for writing Uniswap v4 Hooks 🦄**
+**Curated Uniswap v4 liquidity with an on-chain mandate and a slashable curator bond.**
 
-### Get Started
+LPs pool their liquidity in a vault, and a professional curator manages the position. Today LPs have to trust that curator completely. PactLiquidity replaces that trust with code:
 
-This template provides a starting point for writing Uniswap v4 Hooks, including a simple example and preconfigured test environment. Start by creating a new repository using the "Use this template" button at the top right of this page. Alternatively you can also click this link:
+- **An immutable mandate.** The curator can only move the position within rules fixed when the vault is deployed: range width, how often they can rebalance, and how far the price may have moved within the block.
+- **A bond that gets slashed for negligence.** The curator posts a bond. If the position stays out of range longer than the mandate allows, **anyone** can slash it. Part goes to the reporter as a bounty, the rest goes to the LPs, and the curator is suspended.
+- **LPs can always leave.** Withdrawals never depend on the curator's status or bond, so they keep working even after the curator is suspended.
 
-[![Use this Template](https://img.shields.io/badge/Use%20this%20Template-101010?style=for-the-badge&logo=github)](https://github.com/uniswapfoundation/v4-template/generate)
+## How it works
 
-1. The example hook [Counter.sol](src/Counter.sol) demonstrates the `beforeSwap()` and `afterSwap()` hooks
-2. The test template [Counter.t.sol](test/Counter.t.sol) preconfigures the v4 pool manager, test tokens, and test liquidity.
+| Contract | Role |
+|---|---|
+| [`PactHook`](src/PactHook.sol) | Uniswap v4 hook (`beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `afterSwap`). Only the registered vault can change liquidity in the pool. Records the price before the first swap of each block, so in-block price manipulation is caught. Starts and clears an "out of range since" clock after every swap. |
+| [`PactVault`](src/PactVault.sol) | ERC20 share vault holding one concentrated position. Handles `deposit`, `withdraw`, curator-only `rebalance` (checked against the mandate), the curator bond (7-day withdrawal delay, minimum-bond floor), and `slashForNegligence` (callable by anyone). |
 
-<details>
-<summary>Updating to v4-template:latest</summary>
+Shares are a pro-rata claim on the position plus the vault's idle tokens, so pricing shares needs no oracle. Rounding always favours the vault.
 
-This template is actively maintained -- you can update the v4 dependencies, scripts, and helpers:
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the call flow (`unlock` → `unlockCallback` → net delta settlement), storage, design decisions and security notes.
+
+### Mandate checks on `rebalance`
+
+- The range width must be within `[minWidthTicks, maxWidthTicks]`, and both ticks must be multiples of the pool's tick spacing.
+- At least `minRebalanceInterval` must have passed since the last rebalance.
+- The current price must be within `maxPriceDeviationBps` of the start-of-block price.
+- The new range must contain the current price. Otherwise the curator could rebalance into a position that is already out of range, just to reset the negligence clock.
+
+There is no swap inside a rebalance. Leftover tokens stay in the vault and still count toward share value.
+
+## Deployed on Ethereum Sepolia
+
+| Contract | Address |
+|---|---|
+| PactHook | [`0x0A1C5cf673303A051798e0A5d38709d3e6688ac0`](https://sepolia.etherscan.io/address/0x0A1C5cf673303A051798e0A5d38709d3e6688ac0) |
+| PactVault (main pool, 1-day out-of-range limit) | [`0x58581F0f8D45b62A367e66744947c56C2b500163`](https://sepolia.etherscan.io/address/0x58581F0f8D45b62A367e66744947c56C2b500163) |
+| Uniswap v4 PoolManager (official) | `0xE03A1074c86CFeDd5C142C4F04F1a1536e203543` |
+| Swap router (PoolSwapTest) | `0x2c872981cD2970BFb946baA2094A70A647e45Bf6` |
+| Demo tokens | `0xBcA49D46406182249074dD51fC51c44c8D6acAB9`, `0xf1591933888b76b84688938F4Fe434F937BE8041` |
+
+## Live slash demo (2 minutes)
+
+[`script/SlashDemo.s.sol`](script/SlashDemo.s.sol) creates a second pool and vault on the same hook. Its mandate allows only **2 minutes** out of range, so the whole story fits in a demo:
 
 ```bash
-git remote add template https://github.com/uniswapfoundation/v4-template
-git fetch template
-git merge template/main <BRANCH> --allow-unrelated-histories
+source .env   # SEPOLIA_RPC_URL=...
+S="forge script script/SlashDemo.s.sol --rpc-url $SEPOLIA_RPC_URL"
+TX="--account <keystore> --broadcast --slow --gas-estimate-multiplier 1000"
+
+$S --sig "setup()" $TX                       # vault + bond + deposit; a trader pushes the price out of range
+$S --sig "status(address)" <VAULT>           # watch the out-of-range clock
+$S --sig "slash(address)" <VAULT> $TX        # after 2 min: bounty to reporter, rest to LPs, curator suspended
+$S --sig "withdraw(address)" <VAULT> $TX     # the LP exits with their share of the slashed bond
 ```
 
-</details>
+`--gas-estimate-multiplier 1000` is needed on Sepolia, because Foundry 1.4.1 underestimates contract-creation gas there by about 8×.
 
-### Requirements
+## Build and test
 
-This template is designed to work with Foundry (stable). If you are using Foundry Nightly, you may encounter compatibility issues. You can update your Foundry installation to the latest stable version by running:
+Requires [Foundry](https://book.getfoundry.sh/). Uses solc 0.8.26 with the optimizer on.
 
-```
-foundryup
-```
-
-To set up the project, run the following commands in your terminal to install dependencies and run the tests:
-
-```
-forge install
+```bash
+git submodule update --init --recursive
+forge build
 forge test
 ```
 
-### Local Development
+The suite has 54 tests, including fuzz and stateful invariant tests:
 
-Other than writing unit tests (recommended!), you can only deploy & test hooks on [anvil](https://book.getfoundry.sh/anvil/) locally. Scripts are available in the `script/` directory, which can be used to deploy hooks, create pools, provide liquidity and swap tokens. The scripts support both local `anvil` environment as well as running them directly on a production network.
+| Suite | Covers |
+|---|---|
+| `PactHook.t.sol` | permission bits from address mining, registry, non-vault liquidity changes rejected, callbacks restricted to the PoolManager |
+| `PactVault.DepositWithdraw.t.sol` | share math, fees, slippage, fuzzed rounding |
+| `PactVault.Rebalance.t.sol` | too narrow, too wide, misaligned ticks, too soon, price moved too far in the same block, range must contain the price |
+| `PactVault.OutOfRange.t.sol` | out-of-range clock start and reset, exclusive upper bound, slash timing |
+| `PactVault.BondSlash.t.sol` | withdrawal delay, minimum-bond floor, slash effects, no double slash, withdraw with zero bond, curator can't move LP funds |
+| `PactFlow.t.sol` | happy path: bond → deposit → swaps → rebalance → withdraw |
+| `PactInvariants.t.sol` | only the vault changes liquidity; withdraw always succeeds; no rebalance while suspended; curator can't extract LP funds; vault is solvent |
 
-### Executing locally with using **Anvil**:
+To run it locally on anvil: start `anvil`, then run `forge script script/DeployPactLocal.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <anvil key>`.
 
-1. Start Anvil (or fork a specific chain using anvil):
+## Hook compatibility
 
-```bash
-anvil
-```
+The hook does not use dynamic fees, return deltas, upgradeable proxies or custom curves, so swaps route like a normal v4 pool. Liquidity provision is intentionally limited to the vault.
 
-or
+## Known limitations (MVP)
 
-```bash
-anvil --fork-url <YOUR_RPC_URL>
-```
-
-2. Execute scripts:
-
-```bash
-forge script script/00_DeployHook.s.sol \
-    --rpc-url http://localhost:8545 \
-    --private-key <PRIVATE_KEY> \
-    --broadcast
-```
-
-### Using **RPC URLs** (actual transactions):
-
-:::info
-It is best to not store your private key even in .env or enter it directly in the command line. Instead use the `--account` flag to select your private key from your keystore.
-:::
-
-### Follow these steps if you have not stored your private key in the keystore:
-
-<details>
-
-1. Add your private key to the keystore:
-
-```bash
-cast wallet import <SET_A_NAME_FOR_KEY> --interactive
-```
-
-2. You will prompted to enter your private key and set a password, fill and press enter:
-
-```
-Enter private key: <YOUR_PRIVATE_KEY>
-Enter keystore password: <SET_NEW_PASSWORD>
-```
-
-You should see this:
-
-```
-`<YOUR_WALLET_PRIVATE_KEY_NAME>` keystore was saved successfully. Address: <YOUR_WALLET_ADDRESS>
-```
-
-::: warning
-Use `history -c` to clear your command history.
-:::
-
-</details>
-
-1. Execute scripts:
-
-```bash
-forge script script/00_DeployHook.s.sol \
-    --rpc-url <YOUR_RPC_URL> \
-    --account <YOUR_WALLET_PRIVATE_KEY_NAME> \
-    --sender <YOUR_WALLET_ADDRESS> \
-    --broadcast
-```
-
-You will prompted to enter your wallet password, fill and press enter:
-
-```
-Enter keystore password: <YOUR_PASSWORD>
-```
-
-### Key Modifications to note:
-
-1. Update the `token0` and `token1` addresses in the `BaseScript.sol` file to match the tokens you want to use in the network of your choice for sepolia and mainnet deployments.
-2. Update the `token0Amount` and `token1Amount` in the `CreatePoolAndAddLiquidity.s.sol` file to match the amount of tokens you want to provide liquidity with.
-3. Update the `token0Amount` and `token1Amount` in the `AddLiquidity.s.sol` file to match the amount of tokens you want to provide liquidity with.
-4. Update the `amountIn` and `amountOutMin` in the `Swap.s.sol` file to match the amount of tokens you want to swap.
-
-### Verifying the hook contract
-
-```bash
-forge verify-contract \
-  --rpc-url <URL> \
-  --chain <CHAIN_NAME_OR_ID> \
-  # Generally etherscan
-  --verifier <Verification_Provider> \
-  # Use --etherscan-api-key <ETHERSCAN_API_KEY> if you are using etherscan
-  --verifier-api-key <Verification_Provider_API_KEY> \
-  --constructor-args <ABI_ENCODED_ARGS> \
-  --num-of-optimizations <OPTIMIZER_RUNS> \
-  <Contract_Address> \
-  <path/to/Contract.sol:ContractName>
-  --watch
-```
-
-### Troubleshooting
-
-<details>
-
-#### Permission Denied
-
-When installing dependencies with `forge install`, Github may throw a `Permission Denied` error
-
-Typically caused by missing Github SSH keys, and can be resolved by following the steps [here](https://docs.github.com/en/github/authenticating-to-github/connecting-to-github-with-ssh)
-
-Or [adding the keys to your ssh-agent](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/generating-a-new-ssh-key-and-adding-it-to-the-ssh-agent#adding-your-ssh-key-to-the-ssh-agent), if you have already uploaded SSH keys
-
-#### Anvil fork test failures
-
-Some versions of Foundry may limit contract code size to ~25kb, which could prevent local tests to fail. You can resolve this by setting the `code-size-limit` flag
-
-```
-anvil --code-size-limit 40000
-```
-
-#### Hook deployment failures
-
-Hook deployment failures are caused by incorrect flags or incorrect salt mining
-
-1. Verify the flags are in agreement:
-   - `getHookCalls()` returns the correct flags
-   - `flags` provided to `HookMiner.find(...)`
-2. Verify salt mining is correct:
-   - In **forge test**: the _deployer_ for: `new Hook{salt: salt}(...)` and `HookMiner.find(deployer, ...)` are the same. This will be `address(this)`. If using `vm.prank`, the deployer will be the pranking address
-   - In **forge script**: the deployer must be the CREATE2 Proxy: `0x4e59b44847b379578588920cA78FbF26c0B4956C`
-     - If anvil does not have the CREATE2 deployer, your foundry may be out of date. You can update it with `foundryup`
-
-</details>
-
-### Additional Resources
-
-- [Uniswap v4 docs](https://docs.uniswap.org/contracts/v4/overview)
-- [v4-periphery](https://github.com/uniswap/v4-periphery)
-- [v4-core](https://github.com/uniswap/v4-core)
-- [v4-by-example](https://v4-by-example.org)
+- The start-of-block price check only catches manipulation **within a block**. Manipulation that spans blocks would need an external price reference; [`IPriceOracle`](src/interfaces/IPriceOracle.sol) is the placeholder for that.
+- The scope is one pool, one vault and one curator. There are no performance fees, and only standard ERC20 tokens are supported (no native ETH, no fee-on-transfer tokens).
+- A curator can be slashed only once, and suspension is permanent.
+- Not audited. This was built for a hackathon.
