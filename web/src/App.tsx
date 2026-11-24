@@ -1,59 +1,43 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { formatUnits, isAddress, maxUint256, parseUnits, type Address, type Hash } from 'viem'
+import { isAddress, maxUint256, parseUnits, type Address, type Hash } from 'viem'
 import { sepolia } from 'viem/chains'
 import { ADDR, EXPLORER } from './config'
 import { routerAbi, tokenAbi, vaultAbi } from './abi'
 import { explainError, makePublicClient, makeWalletClient, readVault, sqrtPriceAtTick, type VaultState } from './chain'
+import { Badge, Card, CopyAddress, Logo, PairIcon, Progress, RangeChart, Row, Tabs, TokenIcon, TokenInput, type Tone } from './ui'
+import { fmtDuration, fmtNum, fmtPrice, fmtToken, priceAt, shortAddr, toNum, tokenColor } from './format'
 
-type LogEntry = { id: number; label: string; status: 'pending' | 'ok' | 'error'; hash?: Hash; detail?: string }
-
-const fmt = (x: bigint, dp = 4) => {
-  const n = Number(formatUnits(x, 18))
-  return n.toLocaleString(undefined, { maximumFractionDigits: dp })
-}
-const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`
-const duration = (s: number) => {
-  if (s <= 0) return '0s'
-  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60
-  return [d && `${d}d`, h && `${h}h`, m && `${m}m`, (!d && !h) && `${sec}s`].filter(Boolean).join(' ')
-}
-const roundTo = (x: number, step: number) => Math.round(x / step) * step
+type TxEntry = { id: number; label: string; status: 'pending' | 'ok' | 'error'; hash?: Hash; detail?: string }
+type Call = { address: Address; abi: readonly unknown[]; functionName: string; args?: readonly unknown[] }
+type Sender = (label: string, call: Call) => Promise<boolean>
+type Approver = (token: Address, symbol: string, spender: Address) => Promise<boolean>
 
 function initialVault(): Address {
   const fromUrl = new URLSearchParams(location.search).get('vault')
-  if (fromUrl && isAddress(fromUrl)) return fromUrl
-  try {
-    const saved = localStorage.getItem('pact.vault')
-    if (saved && isAddress(saved)) return saved
-  } catch { /* storage unavailable */ }
-  return ADDR.mainVault
+  return fromUrl && isAddress(fromUrl) ? fromUrl : ADDR.mainVault
+}
+
+const parse = (v: string) => {
+  try { return parseUnits(v === '' || v === '.' ? '0' : v, 18) } catch { return 0n }
 }
 
 export default function App() {
   const pc = useMemo(() => makePublicClient(), [])
-  const [vault, setVault] = useState<Address>(initialVault)
-  const [vaultInput, setVaultInput] = useState('')
+  const [vault] = useState<Address>(initialVault)
   const [account, setAccount] = useState<Address>()
   const [chainOk, setChainOk] = useState(true)
-  const [state, setState] = useState<VaultState>()
+  const [s, setS] = useState<VaultState>()
   const [loadError, setLoadError] = useState<string>()
-  const [busy, setBusy] = useState(false)
-  const [log, setLog] = useState<LogEntry[]>([])
+  const [step, setStep] = useState<string>() // label of the action in flight
+  const [txs, setTxs] = useState<TxEntry[]>([])
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
-
-  // form inputs
-  const [dep0, setDep0] = useState('10')
-  const [dep1, setDep1] = useState('10')
-  const [wPct, setWPct] = useState('100')
-  const [targetTick, setTargetTick] = useState('-600')
-  const [newLower, setNewLower] = useState('')
-  const [newUpper, setNewUpper] = useState('')
-  const [bondAmt, setBondAmt] = useState('10')
+  const [skew, setSkew] = useState(0)
 
   const refresh = useCallback(async () => {
     try {
-      const s = await readVault(pc, vault, account)
-      setState(s)
+      const next = await readVault(pc, vault, account)
+      setS(next)
+      setSkew(Math.floor(Date.now() / 1000) - next.blockTime)
       setLoadError(undefined)
     } catch (e) {
       setLoadError(explainError(e))
@@ -72,11 +56,6 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    try { localStorage.setItem('pact.vault', vault) } catch { /* ignore */ }
-  }, [vault])
-
-  // Wallet: pick up an already-connected account and react to account / network changes.
-  useEffect(() => {
     const eth = window.ethereum
     if (!eth) return
     const onAccounts = (a: string[]) => setAccount(a[0] as Address | undefined)
@@ -91,16 +70,7 @@ export default function App() {
     }
   }, [])
 
-  async function connect() {
-    try {
-      const wc = makeWalletClient()
-      const [a] = await wc.requestAddresses()
-      setAccount(a)
-      await ensureSepolia()
-    } catch (e) {
-      pushLog({ label: 'Connect wallet', status: 'error', detail: explainError(e) })
-    }
-  }
+  // ---------------------------------------------------------------- wallet + tx plumbing
 
   async function ensureSepolia() {
     const wc = makeWalletClient()
@@ -108,354 +78,577 @@ export default function App() {
     setChainOk(true)
   }
 
-  function pushLog(e: Omit<LogEntry, 'id'>) {
+  async function connect() {
+    try {
+      const [a] = await makeWalletClient().requestAddresses()
+      setAccount(a)
+      await ensureSepolia()
+    } catch (e) {
+      addTx({ label: 'Connect wallet', status: 'error', detail: explainError(e) })
+    }
+  }
+
+  function addTx(e: Omit<TxEntry, 'id'>) {
     const id = Date.now() + Math.random()
-    setLog((l) => [{ ...e, id }, ...l].slice(0, 12))
+    setTxs((l) => [{ ...e, id }, ...l].slice(0, 8))
     return id
   }
-  const updateLog = (id: number, patch: Partial<LogEntry>) =>
-    setLog((l) => l.map((x) => (x.id === id ? { ...x, ...patch } : x)))
+  const patchTx = (id: number, p: Partial<TxEntry>) => setTxs((l) => l.map((x) => (x.id === id ? { ...x, ...p } : x)))
 
-  /** Simulates first (so reverts come back with the contract's error name), then sends and waits. */
-  async function send(label: string, call: { address: Address; abi: readonly unknown[]; functionName: string; args?: readonly unknown[] }) {
-    if (!account) return
-    const id = pushLog({ label, status: 'pending' })
+  /** Simulate (so a revert comes back with the contract's error name), send, wait for the receipt. */
+  const send: Sender = async (label, call) => {
+    if (!account) return false
+    setStep(label)
+    const id = addTx({ label, status: 'pending' })
     try {
       await ensureSepolia()
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { request } = await pc.simulateContract({ ...(call as any), account })
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const hash = await makeWalletClient().writeContract({ ...(request as any), account })
-      updateLog(id, { hash })
+      patchTx(id, { hash })
       const receipt = await pc.waitForTransactionReceipt({ hash })
       if (receipt.status !== 'success') throw new Error('Transaction reverted')
-      updateLog(id, { status: 'ok' })
+      patchTx(id, { status: 'ok' })
       return true
     } catch (e) {
-      updateLog(id, { status: 'error', detail: explainError(e) })
+      patchTx(id, { status: 'error', detail: explainError(e) })
       return false
     } finally {
+      setStep(undefined)
       await refresh()
     }
   }
 
-  async function withBusy(fn: () => Promise<unknown>) {
-    setBusy(true)
-    try { await fn() } finally { setBusy(false) }
-  }
+  const approve: Approver = (token, symbol, spender) =>
+    send(`Approve ${symbol}`, { address: token, abi: tokenAbi, functionName: 'approve', args: [spender, maxUint256] })
 
-  // ---------------------------------------------------------------- actions
+  // ---------------------------------------------------------------- derived
 
-  const mintTokens = () => withBusy(async () => {
-    if (!state || !account) return
-    const amt = parseUnits('1000', 18)
-    await send(`Mint 1,000 ${state.symbols[0]}`, { address: state.key.currency0, abi: tokenAbi, functionName: 'mint', args: [account, amt] })
-    await send(`Mint 1,000 ${state.symbols[1]}`, { address: state.key.currency1, abi: tokenAbi, functionName: 'mint', args: [account, amt] })
-  })
-
-  async function approveIfNeeded(i: 0 | 1, spender: Address, have: bigint, need: bigint) {
-    if (!state || have >= need) return true
-    const token = i === 0 ? state.key.currency0 : state.key.currency1
-    return send(`Approve ${state.symbols[i]}`, { address: token, abi: tokenAbi, functionName: 'approve', args: [spender, maxUint256] })
-  }
-
-  const deposit = () => withBusy(async () => {
-    if (!state?.user) return
-    const a0 = parseUnits(dep0 || '0', 18), a1 = parseUnits(dep1 || '0', 18)
-    if (!(await approveIfNeeded(0, vault, state.user.allowVault[0], a0))) return
-    if (!(await approveIfNeeded(1, vault, state.user.allowVault[1], a1))) return
-    await send('Deposit', { address: vault, abi: vaultAbi, functionName: 'deposit', args: [a0, a1] })
-  })
-
-  const withdraw = () => withBusy(async () => {
-    if (!state?.user) return
-    const pct = Math.min(100, Math.max(0, Number(wPct) || 0))
-    const shares = pct === 100 ? state.user.shares : (state.user.shares * BigInt(Math.round(pct * 100))) / 10000n
-    await send(`Withdraw ${pct}%`, { address: vault, abi: vaultAbi, functionName: 'withdraw', args: [shares] })
-  })
-
-  const pushPrice = () => withBusy(async () => {
-    if (!state?.user) return
-    const t = Number(targetTick)
-    if (!Number.isInteger(t) || t === state.tick) return
-    const zeroForOne = t < state.tick
-    const i = zeroForOne ? 0 : 1
-    const budget = state.user.bal[i]
-    if (budget === 0n) {
-      pushLog({ label: 'Swap', status: 'error', detail: `You have no ${state.symbols[i]}. Mint test tokens first.` })
-      return
-    }
-    if (!(await approveIfNeeded(i as 0 | 1, ADDR.router, state.user.allowRouter[i], budget))) return
-    await send(`Swap ${state.symbols[i]} → price to tick ${t}`, {
-      address: ADDR.router,
-      abi: routerAbi,
-      functionName: 'swap',
-      args: [state.key, { zeroForOne, amountSpecified: -budget, sqrtPriceLimitX96: sqrtPriceAtTick(t) }, { takeClaims: false, settleUsingBurn: false }, '0x'],
-    })
-  })
-
-  const rebalance = () => withBusy(async () => {
-    await send(`Rebalance to [${newLower}, ${newUpper})`, { address: vault, abi: vaultAbi, functionName: 'rebalance', args: [Number(newLower), Number(newUpper)] })
-  })
-
-  const postBond = () => withBusy(async () => {
-    if (!state?.user) return
-    const amt = parseUnits(bondAmt || '0', 18)
-    const i = state.bondIsToken0 ? 0 : 1
-    if (!(await approveIfNeeded(i, vault, state.user.allowVault[i], amt))) return
-    await send('Post bond', { address: vault, abi: vaultAbi, functionName: 'postBond', args: [amt] })
-  })
-
-  const slash = () => withBusy(async () => {
-    await send('Slash for negligence', { address: vault, abi: vaultAbi, functionName: 'slashForNegligence' })
-  })
-
-  // ---------------------------------------------------------------- derived view state
-
-  const s = state
+  const busy = step !== undefined
   const isCurator = !!(s && account && s.curator.toLowerCase() === account.toLowerCase())
   const inRange = s ? s.tick >= s.lower && s.tick < s.upper : true
-  // Offset between the local clock and the chain, so the countdown ticks every second between refreshes.
-  const clockSkew = useMemo(() => (s ? Math.floor(Date.now() / 1000) - s.blockTime : 0), [s])
-  const nowOnChain = now - clockSkew
-  const elapsed = s && s.outOfRangeSince ? Math.max(0, nowOnChain - s.outOfRangeSince) : 0
-  const remaining = s ? s.maxOutOfRange - elapsed : 0
+  const chainNow = now - skew
+  const elapsed = s?.outOfRangeSince ? Math.max(0, chainNow - s.outOfRangeSince) : 0
   const slashable = !!(s && !s.suspended && s.outOfRangeSince && elapsed > s.maxOutOfRange)
+  const price = s ? priceAt(s.tick) : 0
+  const tvl = s ? toNum(s.assets[0]) * price + toNum(s.assets[1]) : 0
+  const userFrac = s?.user && s.totalSupply > 0n ? Number(s.user.shares) / Number(s.totalSupply) : 0
+  const [sym0, sym1] = s?.symbols ?? ['', '']
+  const bondSym = s ? (s.bondIsToken0 ? sym0 : sym1) : ''
 
-  let statusTone: 'good' | 'warn' | 'bad' | 'muted' = 'good'
-  let statusTitle = 'Curator in good standing'
-  let statusText = 'The position is in range and earning fees.'
-  if (s?.suspended) {
-    statusTone = 'muted'; statusTitle = 'Curator suspended'
-    statusText = 'The bond was slashed for negligence. The curator can no longer rebalance. LPs can still withdraw at any time.'
-  } else if (slashable) {
-    statusTone = 'bad'; statusTitle = 'Slashable now'
-    statusText = `Out of range for ${duration(elapsed)}, longer than the mandate's ${duration(s!.maxOutOfRange)}. Anyone can slash the curator's bond.`
-  } else if (s?.outOfRangeSince) {
-    statusTone = 'warn'; statusTitle = 'Out of range'
-    statusText = `The curator has ${duration(remaining)} to bring the position back in range before anyone can slash the bond.`
-  } else if (s && !inRange) {
-    statusTone = 'warn'; statusTitle = 'Out of range'
-    statusText = 'The clock starts on the next swap.'
-  }
-
-  // Suggest a mandate-compliant range centred on the current price.
-  useEffect(() => {
-    if (!s || newLower !== '') return
-    const spacing = s.key.tickSpacing
-    const half = roundTo(Math.max(s.minWidth, Math.min(s.maxWidth, 600)) / 2, spacing)
-    const center = Math.floor(s.tick / spacing) * spacing
-    setNewLower(String(center - half))
-    setNewUpper(String(center + half))
-  }, [s, newLower])
-
-  const slashAmount = s ? (s.bond * BigInt(s.slashBps)) / 10000n : 0n
-  const bounty = (slashAmount * BigInt(s?.bountyBps ?? 0)) / 10000n
+  let status: { tone: Tone; label: string } = { tone: 'positive', label: 'Active' }
+  if (s?.suspended) status = { tone: 'neutral', label: 'Curator suspended' }
+  else if (slashable) status = { tone: 'negative', label: 'Slashable' }
+  else if (s && !inRange) status = { tone: 'warning', label: 'Out of range' }
 
   return (
-    <div className="page">
-      <header className="top">
-        <div>
-          <h1>PactLiquidity</h1>
-          <p className="sub">Curated Uniswap v4 liquidity under an on-chain mandate, with a slashable curator bond.</p>
-        </div>
-        <div className="wallet">
-          <span className="pill">Sepolia</span>
-          {account ? (
-            <>
-              <span className="pill mono" title={account}>{short(account)}</span>
-              {!chainOk && <button onClick={ensureSepolia}>Switch to Sepolia</button>}
-            </>
-          ) : (
-            <button className="primary" onClick={connect}>Connect wallet</button>
-          )}
+    <>
+      <header className="nav">
+        <div className="container nav-inner">
+          <a className="brand" href="/">
+            <Logo />
+            <span>Pact</span>
+          </a>
+          <nav className="nav-links" aria-label="Main">
+            <a className="active" href="/">Vaults</a>
+            <a href={`${EXPLORER}/address/${ADDR.hook}`} target="_blank" rel="noreferrer">Contracts</a>
+          </nav>
+          <div className="nav-right">
+            <span className="network"><span className="network-dot" />Sepolia</span>
+            {account ? (
+              chainOk ? (
+                <span className="account"><span className="account-avatar" />{shortAddr(account)}</span>
+              ) : (
+                <button className="btn btn-secondary btn-sm" onClick={ensureSepolia}>Switch network</button>
+              )
+            ) : (
+              <button className="btn btn-primary btn-sm" onClick={connect}>Connect wallet</button>
+            )}
+          </div>
         </div>
       </header>
 
-      <section className="vaultbar">
-        <label>Vault</label>
-        <a className="mono" href={`${EXPLORER}/address/${vault}`} target="_blank" rel="noreferrer">{vault}</a>
-        {vault.toLowerCase() !== ADDR.mainVault.toLowerCase() && (
-          <button className="link" onClick={() => setVault(ADDR.mainVault)}>Main vault</button>
+      <main className="container page">
+        <div className="crumbs">
+          <a href="/">Vaults</a>
+          <span aria-hidden="true">/</span>
+          <span>{s ? `${sym0} / ${sym1}` : 'Loading'}</span>
+        </div>
+
+        {loadError && !s && (
+          <div className="notice notice-error">
+            <span>Couldn’t load this vault. {loadError}</span>
+            <button className="text-btn" onClick={refresh}>Retry</button>
+          </div>
         )}
-        <form onSubmit={(e) => { e.preventDefault(); if (isAddress(vaultInput)) { setVault(vaultInput); setVaultInput(''); setState(undefined) } }}>
-          <input className="mono" placeholder="Open another vault (e.g. the slash-demo vault) 0x…" value={vaultInput} onChange={(e) => setVaultInput(e.target.value.trim())} />
-          <button disabled={!isAddress(vaultInput)}>Open</button>
-        </form>
-      </section>
 
-      {loadError && <div className="banner bad">Could not read this vault: {loadError}</div>}
-      {!s && !loadError && <div className="banner">Loading vault state…</div>}
-
-      {s && (
-        <>
-          <section className={`status ${statusTone}`}>
-            <div>
-              <h2>{statusTitle}</h2>
-              <p>{statusText}</p>
-            </div>
-            {s.outOfRangeSince > 0 && !s.suspended && (
-              <div className="clock">
-                <div className="clockbar"><div style={{ width: `${Math.min(100, (elapsed / Math.max(1, s.maxOutOfRange)) * 100)}%` }} /></div>
-                <span className="mono">{duration(elapsed)} / {duration(s.maxOutOfRange)}</span>
-              </div>
-            )}
-          </section>
-
-          <RangeBar tick={s.tick} lower={s.lower} upper={s.upper} spacing={s.key.tickSpacing} />
-
-          <section className="grid">
-            <Stat label="Price" value={`${(1.0001 ** s.tick).toFixed(4)} ${s.symbols[1]}/${s.symbols[0]}`} hint={`tick ${s.tick}`} />
-            <Stat label="Vault range" value={`${s.lower} … ${s.upper}`} hint={inRange ? 'in range' : 'out of range'} />
-            <Stat label="LP assets" value={`${fmt(s.assets[0])} ${s.symbols[0]}`} hint={`${fmt(s.assets[1])} ${s.symbols[1]}`} />
-            <Stat label="Curator bond" value={`${fmt(s.bond)} ${s.bondIsToken0 ? s.symbols[0] : s.symbols[1]}`} hint={`minimum ${fmt(s.minBond)}`} />
-            <Stat label="Curator" value={short(s.curator)} hint={isCurator ? 'that’s you' : s.suspended ? 'suspended' : 'active'} />
-            <Stat label="Your shares" value={s.user ? fmt(s.user.shares) : '—'} hint={s.user && s.totalSupply > 0n ? `${((Number(s.user.shares) / Number(s.totalSupply)) * 100).toFixed(2)}% of vault` : 'connect a wallet'} />
-          </section>
-
-          <details className="mandate">
-            <summary>Mandate (fixed at deployment, cannot change)</summary>
-            <ul>
-              <li>Range width {s.minWidth} – {s.maxWidth} ticks, aligned to tick spacing {s.key.tickSpacing}</li>
-              <li>At most one rebalance every {duration(s.minInterval)}</li>
-              <li>Rebalance blocked if price moved more than {(s.maxDevBps / 100).toFixed(2)}% within the block (now: {s.devBps > 10n ** 30n ? 'very large' : `${(Number(s.devBps) / 100).toFixed(2)}%`})</li>
-              <li>Slashable after {duration(s.maxOutOfRange)} out of range: {s.slashBps / 100}% of the bond, {s.bountyBps / 100}% of that to the reporter</li>
-              <li>Hook registration: {s.registered ? 'this vault is the only address allowed to add or remove liquidity in its pool' : 'not registered with the hook'}</li>
-            </ul>
-          </details>
-
-          {!account ? (
-            <div className="banner">Connect MetaMask (Sepolia) to deposit, swap, rebalance or slash.</div>
-          ) : (
-            <section className="actions">
-              <Card title="Liquidity provider" note="Withdrawals never depend on the curator. They work even after a slash.">
-                <div className="row">
-                  <span className="muted">Wallet: {fmt(s.user?.bal[0] ?? 0n, 2)} {s.symbols[0]} · {fmt(s.user?.bal[1] ?? 0n, 2)} {s.symbols[1]}</span>
-                  <button disabled={busy} onClick={mintTokens}>Get test tokens</button>
-                </div>
-                <div className="row">
-                  <input value={dep0} onChange={(e) => setDep0(e.target.value)} aria-label={`${s.symbols[0]} max`} />
-                  <span className="unit">{s.symbols[0]}</span>
-                  <input value={dep1} onChange={(e) => setDep1(e.target.value)} aria-label={`${s.symbols[1]} max`} />
-                  <span className="unit">{s.symbols[1]}</span>
-                  <button className="primary" disabled={busy || s.suspended} onClick={deposit}>Deposit</button>
-                </div>
-                <div className="row">
-                  <input value={wPct} onChange={(e) => setWPct(e.target.value)} aria-label="Withdraw percent" />
-                  <span className="unit">% of shares</span>
-                  <button disabled={busy || !s.user?.shares} onClick={withdraw}>Withdraw</button>
-                </div>
-              </Card>
-
-              <Card title="Trader" note="Swaps move the price. Pushing it outside the vault's range starts the negligence clock.">
-                <div className="row">
-                  <span className="unit">Move price to tick</span>
-                  <input value={targetTick} onChange={(e) => setTargetTick(e.target.value)} aria-label="Target tick" />
-                  <button disabled={busy} onClick={pushPrice}>Swap</button>
-                </div>
-                <div className="row quick">
-                  <button className="link" onClick={() => setTargetTick(String(s.lower - 300))}>below range ({s.lower - 300})</button>
-                  <button className="link" onClick={() => setTargetTick(String(Math.floor((s.lower + s.upper) / 2)))}>back to middle</button>
-                  <button className="link" onClick={() => setTargetTick(String(s.upper + 300))}>above range ({s.upper + 300})</button>
-                </div>
-              </Card>
-
-              <Card title="Curator" note={isCurator ? 'You are the curator. Every move is checked against the mandate.' : 'Only the curator can rebalance. Try it to see the mandate reject you.'}>
-                <div className="row">
-                  <input value={newLower} onChange={(e) => setNewLower(e.target.value)} aria-label="New lower tick" />
-                  <span className="unit">to</span>
-                  <input value={newUpper} onChange={(e) => setNewUpper(e.target.value)} aria-label="New upper tick" />
-                  <button disabled={busy} onClick={rebalance}>Rebalance</button>
-                </div>
-                <div className="row quick">
-                  <button className="link" onClick={() => setNewLower('')}>suggest range around current price</button>
-                </div>
-                {isCurator && (
-                  <div className="row">
-                    <input value={bondAmt} onChange={(e) => setBondAmt(e.target.value)} aria-label="Bond amount" />
-                    <span className="unit">{s.bondIsToken0 ? s.symbols[0] : s.symbols[1]}</span>
-                    <button disabled={busy} onClick={postBond}>Post bond</button>
+        {!s ? (
+          !loadError && <Skeleton />
+        ) : (
+          <>
+            <section className="vault-head">
+              <div className="vault-title">
+                <PairIcon a={sym0} b={sym1} size={36} />
+                <div>
+                  <div className="title-row">
+                    <h1>{sym0} / {sym1}</h1>
+                    <Badge tone={status.tone}>{status.label}</Badge>
                   </div>
-                )}
-              </Card>
-
-              <Card title="Anyone: report negligence" note={`Slashing takes ${fmt(slashAmount, 2)} from the bond: ${fmt(bounty, 2)} to you as a bounty, ${fmt(slashAmount - bounty, 2)} to the LPs.`}>
-                <div className="row">
-                  <button className={slashable ? 'danger' : ''} disabled={busy || s.suspended} onClick={slash}>
-                    {s.suspended ? 'Already slashed' : slashable ? 'Slash curator' : 'Try to slash'}
-                  </button>
-                  {!slashable && !s.suspended && <span className="muted">It will be rejected unless the clock has run out.</span>}
+                  <p className="subtle">
+                    Uniswap v4 · {(s.key.fee / 10000).toFixed(2)}% fee · Curated by{' '}
+                    <a className="mono" href={`${EXPLORER}/address/${s.curator}`} target="_blank" rel="noreferrer">{shortAddr(s.curator)}</a>
+                    {isCurator && <span className="you">You</span>}
+                  </p>
                 </div>
-              </Card>
+              </div>
+              <div className="vault-addr">
+                <span className="subtle">Vault</span>
+                <CopyAddress address={vault} href={`${EXPLORER}/address/${vault}`} />
+              </div>
             </section>
-          )}
 
-          {log.length > 0 && (
-            <section className="log">
-              <h3>Activity</h3>
-              <ul>
-                {log.map((e) => (
-                  <li key={e.id} className={e.status}>
-                    <span className="dot" />
-                    <span>{e.label}</span>
-                    {e.hash && <a className="mono" href={`${EXPLORER}/tx/${e.hash}`} target="_blank" rel="noreferrer">{short(e.hash)}</a>}
-                    <span className="muted">{e.status === 'pending' ? 'waiting…' : e.status === 'ok' ? 'confirmed' : e.detail}</span>
-                  </li>
-                ))}
-              </ul>
+            <section className="figures" aria-label="Key figures">
+              <Figure label="Total value" value={`${fmtNum(tvl)} ${sym1}`} sub={`${fmtToken(s.assets[0])} ${sym0} · ${fmtToken(s.assets[1])} ${sym1}`} />
+              <Figure label="Price" value={fmtPrice(price)} sub={`${sym1} per ${sym0}`} />
+              <Figure label="Range" value={`${fmtPrice(priceAt(s.lower))} – ${fmtPrice(priceAt(s.upper))}`} sub={`${s.upper - s.lower} ticks wide`} />
+              <Figure label="Curator bond" value={`${fmtToken(s.bond)} ${bondSym}`} sub={`Minimum ${fmtToken(s.minBond)}`} />
             </section>
-          )}
-        </>
+
+            <div className="layout">
+              <div className="main-col">
+                <Card title="Position" action={<Badge tone={inRange ? 'positive' : 'warning'}>{inRange ? 'In range' : 'Out of range'}</Badge>}>
+                  <RangeChart tick={s.tick} lower={s.lower} upper={s.upper} quote={`${sym1}/${sym0}`} />
+                  <dl className="kv-grid">
+                    <Row label="Min price">{fmtPrice(priceAt(s.lower))}</Row>
+                    <Row label="Max price">{fmtPrice(priceAt(s.upper))}</Row>
+                    <Row label="Current price">{fmtPrice(price)}</Row>
+                  </dl>
+                  <Composition s={s} price={price} />
+                </Card>
+
+                <Accountability
+                  s={s}
+                  elapsed={elapsed}
+                  slashable={slashable}
+                  inRange={inRange}
+                  bondSym={bondSym}
+                  canAct={!!account && !busy}
+                  pending={step === 'Report negligence'}
+                  onSlash={() => send('Report negligence', { address: vault, abi: vaultAbi, functionName: 'slashForNegligence' })}
+                />
+
+                <Card title="Mandate">
+                  <p className="card-lede">Set when the vault was deployed. No one, including the curator, can change it.</p>
+                  <dl className="kv-list">
+                    <Row label="Range width">{s.minWidth}–{s.maxWidth} ticks, multiples of {s.key.tickSpacing}</Row>
+                    <Row label="Rebalance cooldown">{fmtDuration(s.minInterval)}</Row>
+                    <Row label="Max price move within a block">{(s.maxDevBps / 100).toFixed(2)}%</Row>
+                    <Row label="Out-of-range limit">{fmtDuration(s.maxOutOfRange)}</Row>
+                    <Row label="Slash per offense">{s.slashBps / 100}% of bond, {s.bountyBps / 100}% of that to the reporter</Row>
+                    <Row label="Liquidity access">{s.registered ? 'Only this vault can add or remove liquidity in the pool' : 'Vault not registered with the hook'}</Row>
+                    <Row label="Withdrawals">Always open, whatever the curator’s status</Row>
+                  </dl>
+                </Card>
+
+                {txs.length > 0 && <Activity txs={txs} />}
+              </div>
+
+              <aside className="side-col">
+                <ActionPanel s={s} vault={vault} account={account} chainOk={chainOk} busy={busy} step={step} connect={connect} ensureSepolia={ensureSepolia} send={send} approve={approve} />
+
+                {account && s.user && s.user.shares > 0n && (
+                  <Card title="Your position">
+                    <dl className="kv-list">
+                      <Row label="Value">≈ {fmtNum(tvl * userFrac)} {sym1}</Row>
+                      <Row label="Share of vault">{(userFrac * 100).toFixed(2)}%</Row>
+                      <Row label="Shares">{fmtToken(s.user.shares)}</Row>
+                    </dl>
+                  </Card>
+                )}
+
+                {isCurator && <CuratorPanel s={s} vault={vault} busy={busy} step={step} chainNow={chainNow} send={send} approve={approve} />}
+
+                {account && <TestnetTools s={s} busy={busy} step={step} send={send} approve={approve} account={account} />}
+              </aside>
+            </div>
+          </>
+        )}
+      </main>
+
+      <footer className="container footer">
+        <span>Pact · Ethereum Sepolia testnet · Unaudited</span>
+        <span>
+          Hook <a className="mono" href={`${EXPLORER}/address/${ADDR.hook}`} target="_blank" rel="noreferrer">{shortAddr(ADDR.hook)}</a>
+          {' · '}
+          PoolManager <a className="mono" href={`${EXPLORER}/address/${ADDR.poolManager}`} target="_blank" rel="noreferrer">{shortAddr(ADDR.poolManager)}</a>
+        </span>
+      </footer>
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- sections
+
+function Figure({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="figure">
+      <span className="figure-label">{label}</span>
+      <span className="figure-value">{value}</span>
+      {sub && <span className="figure-sub">{sub}</span>}
+    </div>
+  )
+}
+
+function Composition({ s, price }: { s: VaultState; price: number }) {
+  const v0 = toNum(s.assets[0]) * price
+  const v1 = toNum(s.assets[1])
+  const share0 = v0 + v1 > 0 ? v0 / (v0 + v1) : 0.5
+  return (
+    <div className="composition">
+      <div className="composition-head">
+        <span className="subtle">Composition</span>
+      </div>
+      <div className="composition-bar" aria-hidden="true">
+        <span style={{ width: `${share0 * 100}%`, background: tokenColor(s.symbols[0]).fg }} />
+        <span style={{ width: `${(1 - share0) * 100}%`, background: tokenColor(s.symbols[1]).fg }} />
+      </div>
+      <div className="composition-legend">
+        <span><TokenIcon symbol={s.symbols[0]} size={16} /> {fmtToken(s.assets[0])} {s.symbols[0]} <em>{(share0 * 100).toFixed(0)}%</em></span>
+        <span><TokenIcon symbol={s.symbols[1]} size={16} /> {fmtToken(s.assets[1])} {s.symbols[1]} <em>{((1 - share0) * 100).toFixed(0)}%</em></span>
+      </div>
+    </div>
+  )
+}
+
+function Accountability(props: {
+  s: VaultState
+  elapsed: number
+  slashable: boolean
+  inRange: boolean
+  bondSym: string
+  canAct: boolean
+  pending: boolean
+  onSlash: () => void
+}) {
+  const { s, elapsed, slashable, inRange, bondSym, canAct, pending, onSlash } = props
+  const slashAmt = (s.bond * BigInt(s.slashBps)) / 10000n
+  const bounty = (slashAmt * BigInt(s.bountyBps)) / 10000n
+  const counting = s.outOfRangeSince > 0 && !s.suspended
+  const remaining = Math.max(0, s.maxOutOfRange - elapsed)
+
+  let summary: string
+  if (s.suspended) summary = 'The curator was slashed for negligence and can no longer rebalance. Deposits are closed. Withdrawals stay open.'
+  else if (slashable) summary = `The position has been out of range for ${fmtDuration(elapsed)}, past the ${fmtDuration(s.maxOutOfRange)} limit. Anyone can report it and earn the bounty.`
+  else if (counting) summary = `The position is out of range. The curator has ${fmtDuration(remaining)} to bring it back before the bond can be slashed.`
+  else if (!inRange) summary = 'The position is out of range. The clock starts with the next swap.'
+  else summary = 'If the position stays out of range longer than the mandate allows, anyone can slash the curator’s bond. Part goes to the reporter, the rest to LPs.'
+
+  return (
+    <Card
+      title="Curator accountability"
+      action={
+        <button
+          className={`btn btn-sm ${slashable ? 'btn-danger' : 'btn-secondary'}`}
+          disabled={!canAct || !slashable}
+          onClick={onSlash}
+          title={s.suspended ? 'Already slashed' : !slashable ? 'Available once the out-of-range limit has passed' : undefined}
+        >
+          {pending ? 'Reporting…' : 'Report negligence'}
+        </button>
+      }
+    >
+      <p className="card-lede">{summary}</p>
+      {counting && (
+        <div className="clock">
+          <div className="clock-row">
+            <span>Out of range for <strong className="num">{fmtDuration(elapsed)}</strong></span>
+            <span className="subtle">Limit {fmtDuration(s.maxOutOfRange)}</span>
+          </div>
+          <Progress value={elapsed / Math.max(1, s.maxOutOfRange)} tone={slashable ? 'negative' : 'warning'} />
+        </div>
+      )}
+      <dl className="kv-grid">
+        <Row label="Bond at stake">{fmtToken(s.bond)} {bondSym}</Row>
+        <Row label="Slash amount">{fmtToken(slashAmt)} {bondSym}</Row>
+        <Row label="Reporter bounty">{fmtToken(bounty)} {bondSym}</Row>
+      </dl>
+    </Card>
+  )
+}
+
+function ActionPanel(props: {
+  s: VaultState
+  vault: Address
+  account?: Address
+  chainOk: boolean
+  busy: boolean
+  step?: string
+  connect: () => void
+  ensureSepolia: () => void
+  send: Sender
+  approve: Approver
+}) {
+  const { s, vault, account, chainOk, busy, step, connect, ensureSepolia, send, approve } = props
+  const [tab, setTab] = useState<'deposit' | 'withdraw'>('deposit')
+  const [a0, setA0] = useState('')
+  const [a1, setA1] = useState('')
+  const [pct, setPct] = useState(100)
+  const [sym0, sym1] = s.symbols
+  const u = s.user
+
+  const amt0 = parse(a0), amt1 = parse(a1)
+  const shares = u ? (pct >= 100 ? u.shares : (u.shares * BigInt(pct)) / 100n) : 0n
+  const frac = s.totalSupply > 0n ? Number(shares) / Number(s.totalSupply) : 0
+  const out0 = toNum(s.assets[0]) * frac, out1 = toNum(s.assets[1]) * frac
+
+  // One primary button whose label walks the user through the next required step.
+  let cta: { label: string; onClick?: () => void; disabled?: boolean }
+  if (!account) cta = { label: 'Connect wallet', onClick: connect }
+  else if (!chainOk) cta = { label: 'Switch to Sepolia', onClick: ensureSepolia }
+  else if (tab === 'deposit') {
+    if (s.suspended) cta = { label: 'Deposits closed', disabled: true }
+    else if (s.bond < s.minBond) cta = { label: 'Curator bond below minimum', disabled: true }
+    else if (amt0 === 0n && amt1 === 0n) cta = { label: 'Enter an amount', disabled: true }
+    else if (u && (amt0 > u.bal[0] || amt1 > u.bal[1])) cta = { label: 'Insufficient balance', disabled: true }
+    else if (u && amt0 > u.allowVault[0]) cta = { label: `Approve ${sym0}`, onClick: () => approve(s.key.currency0, sym0, vault) }
+    else if (u && amt1 > u.allowVault[1]) cta = { label: `Approve ${sym1}`, onClick: () => approve(s.key.currency1, sym1, vault) }
+    else cta = {
+      label: 'Deposit',
+      onClick: async () => {
+        if (await send('Deposit', { address: vault, abi: vaultAbi, functionName: 'deposit', args: [amt0, amt1] })) { setA0(''); setA1('') }
+      },
+    }
+  } else if (!u || u.shares === 0n) cta = { label: 'No shares to withdraw', disabled: true }
+  else if (shares === 0n) cta = { label: 'Choose an amount', disabled: true }
+  else cta = { label: 'Withdraw', onClick: () => send('Withdraw', { address: vault, abi: vaultAbi, functionName: 'withdraw', args: [shares] }) }
+
+  return (
+    <Card className="action-card">
+      <Tabs value={tab} onChange={setTab} options={[{ value: 'deposit', label: 'Deposit' }, { value: 'withdraw', label: 'Withdraw' }]} />
+
+      {tab === 'deposit' ? (
+        <div className="stack">
+          <TokenInput label="Deposit up to" symbol={sym0} value={a0} onChange={setA0} balance={u?.bal[0]} onMax={() => u && setA0(String(toNum(u.bal[0])))} />
+          <TokenInput label="and up to" symbol={sym1} value={a1} onChange={setA1} balance={u?.bal[1]} onMax={() => u && setA1(String(toNum(u.bal[1])))} />
+          <p className="fine">You receive shares in the vault’s current token mix. The vault takes the largest amount that fits both limits, so you may spend less of one token.</p>
+        </div>
+      ) : (
+        <div className="stack">
+          <div className="withdraw-amount">
+            <div className="withdraw-top">
+              <span className="token-input-label">Amount</span>
+              <span className="withdraw-pct num">{pct}%</span>
+            </div>
+            <input className="slider" type="range" min={0} max={100} step={1} value={pct} onChange={(e) => setPct(Number(e.target.value))} aria-label="Withdraw percentage" />
+            <div className="chips">
+              {[25, 50, 75, 100].map((p) => (
+                <button key={p} type="button" className={pct === p ? 'chip active' : 'chip'} onClick={() => setPct(p)}>{p === 100 ? 'Max' : `${p}%`}</button>
+              ))}
+            </div>
+          </div>
+          <dl className="kv-list receive">
+            <Row label={<span className="token-label"><TokenIcon symbol={sym0} size={16} />{sym0}</span>}>≈ {fmtNum(out0)}</Row>
+            <Row label={<span className="token-label"><TokenIcon symbol={sym1} size={16} />{sym1}</span>}>≈ {fmtNum(out1)}</Row>
+          </dl>
+          <p className="fine">Uncollected fees are added at withdrawal. Withdrawals never depend on the curator.</p>
+        </div>
       )}
 
-      <footer>
-        Hook <a className="mono" href={`${EXPLORER}/address/${ADDR.hook}`} target="_blank" rel="noreferrer">{short(ADDR.hook)}</a> ·
-        PoolManager <a className="mono" href={`${EXPLORER}/address/${ADDR.poolManager}`} target="_blank" rel="noreferrer">{short(ADDR.poolManager)}</a> ·
-        Testnet demo, not audited
-      </footer>
-    </div>
+      <button className="btn btn-primary btn-block btn-lg" disabled={busy || cta.disabled} onClick={cta.onClick}>
+        {busy ? `${step}…` : cta.label}
+      </button>
+    </Card>
   )
 }
 
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function CuratorPanel(props: { s: VaultState; vault: Address; busy: boolean; step?: string; chainNow: number; send: Sender; approve: Approver }) {
+  const { s, vault, busy, step, chainNow, send, approve } = props
+  const spacing = s.key.tickSpacing
+  const suggest = () => {
+    const half = Math.max(spacing, Math.round(Math.min(s.maxWidth, Math.max(s.minWidth, 600)) / 2 / spacing) * spacing)
+    const center = Math.round(s.tick / spacing) * spacing
+    return [center - half, center + half] as const
+  }
+  const [lo, setLo] = useState(() => String(suggest()[0]))
+  const [hi, setHi] = useState(() => String(suggest()[1]))
+  const [bond, setBond] = useState('')
+
+  const l = Number(lo), h = Number(hi)
+  const width = h - l
+  const cooldownLeft = s.lastRebalance ? s.lastRebalance + s.minInterval - chainNow : 0
+  const checks = [
+    { ok: Number.isInteger(l) && Number.isInteger(h) && l % spacing === 0 && h % spacing === 0, text: `Ticks are multiples of ${spacing}` },
+    { ok: width >= s.minWidth && width <= s.maxWidth, text: `Width ${s.minWidth}–${s.maxWidth} ticks (currently ${Number.isFinite(width) ? width : '—'})` },
+    { ok: s.tick >= l && s.tick < h, text: 'Contains the current price' },
+    { ok: cooldownLeft <= 0, text: cooldownLeft > 0 ? `Cooldown: ${fmtDuration(cooldownLeft)} left` : 'Cooldown passed' },
+    { ok: Number(s.devBps) <= s.maxDevBps, text: 'Price stable within this block' },
+  ]
+  const allOk = checks.every((c) => c.ok) && !s.suspended
+  const bondAmt = parse(bond)
+  const bondIdx = s.bondIsToken0 ? 0 : 1
+  const bondSym = s.symbols[bondIdx]
+  const bondToken = bondIdx === 0 ? s.key.currency0 : s.key.currency1
+  const needsApproval = s.user ? bondAmt > s.user.allowVault[bondIdx] : false
+
   return (
-    <div className="stat">
-      <span className="label">{label}</span>
-      <span className="value">{value}</span>
-      {hint && <span className="hint">{hint}</span>}
-    </div>
+    <Card title="Curator" action={<span className="you">You</span>}>
+      {s.suspended ? (
+        <p className="card-lede">You were slashed and are suspended. You can no longer rebalance this vault.</p>
+      ) : (
+        <div className="stack">
+          <div className="field-pair">
+            <label className="field">
+              <span>Lower tick</span>
+              <input className="mono" value={lo} onChange={(e) => setLo(e.target.value)} />
+              <small>Price {Number.isFinite(l) ? fmtPrice(priceAt(l)) : '—'}</small>
+            </label>
+            <label className="field">
+              <span>Upper tick</span>
+              <input className="mono" value={hi} onChange={(e) => setHi(e.target.value)} />
+              <small>Price {Number.isFinite(h) ? fmtPrice(priceAt(h)) : '—'}</small>
+            </label>
+          </div>
+          <button type="button" className="text-btn left" onClick={() => { const [a, b] = suggest(); setLo(String(a)); setHi(String(b)) }}>
+            Centre on current price
+          </button>
+          <ul className="checks">
+            {checks.map((c) => (
+              <li key={c.text} className={c.ok ? 'ok' : 'fail'}>
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                  {c.ok
+                    ? <path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    : <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />}
+                </svg>
+                {c.text}
+              </li>
+            ))}
+          </ul>
+          <button className="btn btn-secondary btn-block" disabled={busy || !allOk} onClick={() => send('Rebalance', { address: vault, abi: vaultAbi, functionName: 'rebalance', args: [l, h] })}>
+            {step === 'Rebalance' ? 'Rebalancing…' : 'Rebalance'}
+          </button>
+        </div>
+      )}
+      <div className="divider" />
+      <div className="stack">
+        <label className="field">
+          <span>Add to bond</span>
+          <div className="input-suffix">
+            <input inputMode="decimal" placeholder="0" value={bond} onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setBond(e.target.value)} />
+            <span>{bondSym}</span>
+          </div>
+        </label>
+        <button
+          className="btn btn-secondary btn-block"
+          disabled={busy || bondAmt === 0n}
+          onClick={() => (needsApproval ? approve(bondToken, bondSym, vault) : send('Post bond', { address: vault, abi: vaultAbi, functionName: 'postBond', args: [bondAmt] }).then((ok) => ok && setBond('')))}
+        >
+          {needsApproval ? `Approve ${bondSym}` : step === 'Post bond' ? 'Posting…' : 'Post bond'}
+        </button>
+      </div>
+    </Card>
   )
 }
 
-function Card({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
-  return (
-    <div className="card">
-      <h3>{title}</h3>
-      {note && <p className="muted">{note}</p>}
-      {children}
-    </div>
-  )
-}
+function TestnetTools(props: { s: VaultState; account: Address; busy: boolean; step?: string; send: Sender; approve: Approver }) {
+  const { s, account, busy, step, send, approve } = props
+  const [target, setTarget] = useState(String(s.lower - 300))
+  const [sym0, sym1] = s.symbols
+  const t = Number(target)
 
-/** The vault's range on a tick axis, with the current price marked. */
-function RangeBar({ tick, lower, upper, spacing }: { tick: number; lower: number; upper: number; spacing: number }) {
-  const width = upper - lower
-  const lo = Math.min(lower - width, tick - spacing * 2)
-  const hi = Math.max(upper + width, tick + spacing * 2)
-  const pos = (t: number) => ((t - lo) / (hi - lo)) * 100
-  const inRange = tick >= lower && tick < upper
+  async function mint() {
+    const amt = parseUnits('1000', 18)
+    await send(`Mint ${sym0}`, { address: s.key.currency0, abi: tokenAbi, functionName: 'mint', args: [account, amt] })
+    await send(`Mint ${sym1}`, { address: s.key.currency1, abi: tokenAbi, functionName: 'mint', args: [account, amt] })
+  }
+
+  async function swap() {
+    if (!s.user || !Number.isInteger(t) || t === s.tick) return
+    const zeroForOne = t < s.tick
+    const i = zeroForOne ? 0 : 1
+    const budget = s.user.bal[i]
+    if (budget === 0n) return
+    if (s.user.allowRouter[i] < budget && !(await approve(i === 0 ? s.key.currency0 : s.key.currency1, s.symbols[i], ADDR.router))) return
+    await send('Swap', {
+      address: ADDR.router,
+      abi: routerAbi,
+      functionName: 'swap',
+      args: [s.key, { zeroForOne, amountSpecified: -budget, sqrtPriceLimitX96: sqrtPriceAtTick(t) }, { takeClaims: false, settleUsingBurn: false }, '0x'],
+    })
+  }
+
   return (
-    <section className="rangebar" aria-label={`Vault range ${lower} to ${upper}, current tick ${tick}`}>
-      <div className="track">
-        <div className="range" style={{ left: `${pos(lower)}%`, width: `${pos(upper) - pos(lower)}%` }} />
-        <div className={`marker ${inRange ? 'in' : 'out'}`} style={{ left: `${pos(tick)}%` }}>
-          <span>price · {tick}</span>
+    <details className="card tools">
+      <summary>
+        <span>Testnet tools</span>
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </summary>
+      <div className="stack tools-body">
+        <div className="tool-row">
+          <div>
+            <strong>Test tokens</strong>
+            <p className="fine">Mint 1,000 {sym0} and 1,000 {sym1} to your wallet.</p>
+          </div>
+          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={mint}>{step?.startsWith('Mint') ? 'Minting…' : 'Mint'}</button>
+        </div>
+        <div className="divider" />
+        <div className="stack">
+          <div>
+            <strong>Move the price</strong>
+            <p className="fine">Swap against the pool until the price reaches a tick. Outside the vault’s range ({s.lower} to {s.upper}) the curator’s clock starts.</p>
+          </div>
+          <div className="tool-row">
+            <div className="input-suffix grow">
+              <input className="mono" value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Target tick" />
+              <span>tick</span>
+            </div>
+            <button className="btn btn-secondary btn-sm" disabled={busy || !Number.isInteger(t) || t === s.tick} onClick={swap}>
+              {step === 'Swap' ? 'Swapping…' : 'Swap'}
+            </button>
+          </div>
+          <div className="chips">
+            <button type="button" className="chip" onClick={() => setTarget(String(s.lower - 300))}>Below range</button>
+            <button type="button" className="chip" onClick={() => setTarget(String(Math.round((s.lower + s.upper) / 2)))}>Middle</button>
+            <button type="button" className="chip" onClick={() => setTarget(String(s.upper + 300))}>Above range</button>
+          </div>
         </div>
       </div>
-      <div className="axis mono">
-        <span style={{ left: `${pos(lower)}%` }}>{lower}</span>
-        <span style={{ left: `${pos(upper)}%` }}>{upper}</span>
+    </details>
+  )
+}
+
+function Activity({ txs }: { txs: TxEntry[] }) {
+  return (
+    <Card title="Recent activity">
+      <ul className="activity">
+        {txs.map((t) => (
+          <li key={t.id}>
+            <span className={`status-dot ${t.status}`} aria-hidden="true" />
+            <span className="activity-label">{t.label}</span>
+            <span className={`activity-detail ${t.status === 'error' ? 'err' : ''}`}>
+              {t.status === 'pending' ? 'Pending' : t.status === 'ok' ? 'Confirmed' : t.detail}
+            </span>
+            {t.hash && <a className="mono" href={`${EXPLORER}/tx/${t.hash}`} target="_blank" rel="noreferrer">{shortAddr(t.hash)}</a>}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  )
+}
+
+function Skeleton() {
+  return (
+    <div aria-busy="true" aria-label="Loading vault">
+      <div className="sk sk-title" />
+      <div className="figures">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="figure"><div className="sk sk-line" /><div className="sk sk-big" /></div>
+        ))}
       </div>
-    </section>
+      <div className="layout">
+        <div className="main-col"><div className="card"><div className="sk sk-chart" /></div></div>
+        <aside className="side-col"><div className="card"><div className="sk sk-chart" /></div></aside>
+      </div>
+    </div>
   )
 }
