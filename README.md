@@ -38,6 +38,23 @@ There is no swap inside a rebalance. Leftover tokens stay in the vault and still
 | Swap router (PoolSwapTest) | `0x2c872981cD2970BFb946baA2094A70A647e45Bf6` |
 | Demo tokens | `0xBcA49D46406182249074dD51fC51c44c8D6acAB9`, `0xf1591933888b76b84688938F4Fe434F937BE8041` |
 
+## Demo web app
+
+[`web/`](web/) is a small React + viem app for the Sepolia deployment. It shows the vault's range against the live price, the out-of-range clock counting toward the slash limit, the bond and the mandate. With MetaMask connected you can:
+
+- **as an LP:** get test tokens, then deposit or withdraw
+- **as a trader:** swap the price to a target tick, for example out of the vault's range
+- **as the curator:** rebalance (every mandate breach comes back as a named error) and post bond
+- **as anyone:** slash the curator once the clock has run out
+
+```bash
+cd web
+npm install
+npm run dev        # http://localhost:5173 (use ?vault=0x... to open the slash-demo vault)
+```
+
+Reads go through MetaMask when it's installed. Otherwise they use a public Sepolia RPC, which you can override with `VITE_RPC_URL` in `web/.env.local`.
+
 ## Live slash demo (2 minutes)
 
 [`script/SlashDemo.s.sol`](script/SlashDemo.s.sol) creates a second pool and vault on the same hook. Its mandate allows only **2 minutes** out of range, so the whole story fits in a demo:
