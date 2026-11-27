@@ -4,21 +4,19 @@ pragma solidity ^0.8.26;
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
-/// @notice The immutable rules a curator must follow. Set once in the vault constructor.
+/// @notice The hard rules every rebalance must satisfy. Set once in the vault constructor and enforced by the
+///         vault at execution time, whoever triggers the rebalance (a curator, or a set of approvers).
 struct Mandate {
     PoolKey poolKey;
-    address curator;
+    address manager; // the PactManager allowed to trigger rebalances and credit slashed bonds
     int24 minWidthTicks;
     int24 maxWidthTicks;
     uint32 minRebalanceInterval; // seconds
     uint16 maxPriceDeviationBps; // current price vs start-of-block price
     uint32 maxOutOfRangeDuration; // seconds
-    uint256 minBond; // in the bond currency (one of the pool's two currencies)
-    uint16 slashBps; // share of the bond slashed per offense
-    uint16 reporterBountyBps; // share of the slash paid to the reporter
 }
 
-/// @notice The vault views PactHook relies on.
+/// @notice The vault functions PactHook and PactManager rely on.
 interface IPactVault {
     /// @notice The pool this vault provides liquidity to.
     function poolId() external view returns (PoolId);
@@ -28,4 +26,22 @@ interface IPactVault {
 
     /// @notice The mandate's allowed range width, in ticks.
     function widthLimits() external view returns (int24 minWidthTicks, int24 maxWidthTicks);
+
+    /// @notice How long the position may stay out of range before curators become slashable.
+    function maxOutOfRangeDuration() external view returns (uint32);
+
+    /// @notice Number of executed rebalances. Proposals are bound to this value so they can't be replayed.
+    function rebalanceCount() external view returns (uint64);
+
+    /// @notice True while LPs other than the permanently locked dead shares hold shares.
+    function hasLPs() external view returns (bool);
+
+    /// @notice Reverts unless [lower, upper) has a mandate-compliant shape and contains the current price.
+    function checkRange(int24 lower, int24 upper) external view;
+
+    /// @notice Moves the position. Manager only. Every mandate rule is checked here.
+    function rebalance(int24 newTickLower, int24 newTickUpper) external;
+
+    /// @notice Pulls `amount` of slashed bond from the manager into the LPs' idle balance. Manager only.
+    function receiveSlash(uint256 amount, bool inCurrency0) external;
 }

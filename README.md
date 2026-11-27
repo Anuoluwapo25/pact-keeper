@@ -1,76 +1,29 @@
 # PactLiquidity
 
-**Curated Uniswap v4 liquidity with an on-chain mandate and a slashable curator bond.**
+**Delegated, not surrendered: collaborative liquidity management on Uniswap v4.**
 
-LPs pool their liquidity in a vault, and a professional curator manages the position. Today LPs have to trust that curator completely. PactLiquidity replaces that trust with code:
+LPs hand a concentrated-liquidity position to professional curators, but they keep the rules, the veto and the exit. With Pact an LP can:
 
-- **An immutable mandate.** The curator can only move the position within rules fixed when the vault is deployed: range width, how often they can rebalance, and how far the price may have moved within the block.
-- **A bond that gets slashed for negligence.** The curator posts a bond. If the position stays out of range longer than the mandate allows, **anyone** can slash it. Part goes to the reporter as a bounty, the rest goes to the LPs, and the curator is suspended.
-- **LPs can always leave.** Withdrawals never depend on the curator's status or bond, so they keep working even after the curator is suspended.
+- **Choose who manages it.** Curators register in an on-chain directory. Their record (rebalances, proposals, approvals, slashes, vaults) is written by the protocol as a side effect of real actions. Names and descriptions are labelled as self-reported. There is no score.
+- **Decide what they can do.** Every vault has an immutable **mandate**: range width limits, minimum time between rebalances, maximum price move within a block, and an out-of-range time limit. The vault checks it on every rebalance, at execution time.
+- **Decide who must agree.** Three management modes:
+  - **Autonomous:** one curator rebalances directly.
+  - **Approval:** a curator proposes and the vault owner approves.
+  - **Collaborative:** a curator proposes and *N* other curators must approve. Nobody can approve their own proposal.
+- **Hold curators accountable.** Each curator posts a bond. If the position stays out of range longer than the limit, anyone can slash the curators who did nothing about it in that window. The reporter gets a bounty and the rest goes to LPs. Proposing or approving a valid fix restarts a curator's own clock, so curators who acted aren't punished for others' inaction.
+- **Leave at any time.** Withdrawals never depend on curators, bonds, approvals or the owner.
 
-## How it works
+## Contracts
 
 | Contract | Role |
 |---|---|
-| [`PactHook`](src/PactHook.sol) | Uniswap v4 hook (`beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `afterSwap`). Only the registered vault can change liquidity in the pool. Records the price before the first swap of each block, so in-block price manipulation is caught. Starts and clears an "out of range since" clock after every swap. |
-| [`PactVault`](src/PactVault.sol) | ERC20 share vault holding one concentrated position. Handles `deposit`, `withdraw`, curator-only `rebalance` (checked against the mandate), the curator bond (7-day withdrawal delay, minimum-bond floor), and `slashForNegligence` (callable by anyone). |
+| [`PactHook`](src/PactHook.sol) | Uniswap v4 hook (`beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `afterSwap`). Lets only registered vaults change liquidity, each only in its own range. Up to 8 vaults per pool, each with its own position. Records the start-of-block price. Keeps an out-of-range clock **per vault**, updated on every swap with no external calls. |
+| [`PactVault`](src/PactVault.sol) | ERC20 share vault holding one position. Handles deposit and withdraw, and `rebalance`, which only its manager can call and which checks every mandate rule. Receives slashed bonds as LP assets. |
+| [`PactManager`](src/PactManager.sol) | One clone per vault. Holds the management mode, the curator set, per-curator bonds (7-day withdrawal delay), proposals (expiry, replay protection, one live proposal per curator), approvals, time-locked curator changes, and mode-aware slashing. |
+| [`CuratorRegistry`](src/CuratorRegistry.sol) | Self-reported profiles, plus on-chain counts that only factory-created managers can write. |
+| [`PactFactory`](src/PactFactory.sol) | Anyone can create a vault (they become its owner) with their own mandate, mode and curators in one transaction. Creates Pact pools, and prunes vaults that never received a deposit. |
 
-Shares are a pro-rata claim on the position plus the vault's idle tokens, so pricing shares needs no oracle. Rounding always favours the vault.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the call flow (`unlock` → `unlockCallback` → net delta settlement), storage, design decisions and security notes.
-
-### Mandate checks on `rebalance`
-
-- The range width must be within `[minWidthTicks, maxWidthTicks]`, and both ticks must be multiples of the pool's tick spacing.
-- At least `minRebalanceInterval` must have passed since the last rebalance.
-- The current price must be within `maxPriceDeviationBps` of the start-of-block price.
-- The new range must contain the current price. Otherwise the curator could rebalance into a position that is already out of range, just to reset the negligence clock.
-
-There is no swap inside a rebalance. Leftover tokens stay in the vault and still count toward share value.
-
-## Deployed on Ethereum Sepolia
-
-| Contract | Address |
-|---|---|
-| PactHook | [`0x0A1C5cf673303A051798e0A5d38709d3e6688ac0`](https://sepolia.etherscan.io/address/0x0A1C5cf673303A051798e0A5d38709d3e6688ac0) |
-| PactVault (main pool, 1-day out-of-range limit) | [`0x58581F0f8D45b62A367e66744947c56C2b500163`](https://sepolia.etherscan.io/address/0x58581F0f8D45b62A367e66744947c56C2b500163) |
-| Uniswap v4 PoolManager (official) | `0xE03A1074c86CFeDd5C142C4F04F1a1536e203543` |
-| Swap router (PoolSwapTest) | `0x2c872981cD2970BFb946baA2094A70A647e45Bf6` |
-| Demo tokens | `0xBcA49D46406182249074dD51fC51c44c8D6acAB9`, `0xf1591933888b76b84688938F4Fe434F937BE8041` |
-
-## Demo web app
-
-[`web/`](web/) is a small React + viem app for the Sepolia deployment. It shows the vault's range against the live price, the out-of-range clock counting toward the slash limit, the bond and the mandate. With MetaMask connected you can:
-
-- **as an LP:** get test tokens, then deposit or withdraw
-- **as a trader:** swap the price to a target tick, for example out of the vault's range
-- **as the curator:** rebalance (every mandate breach comes back as a named error) and post bond
-- **as anyone:** slash the curator once the clock has run out
-
-```bash
-cd web
-npm install
-npm run dev        # http://localhost:5173 (use ?vault=0x... to open the slash-demo vault)
-```
-
-Reads go through MetaMask when it's installed. Otherwise they use a public Sepolia RPC, which you can override with `VITE_RPC_URL` in `web/.env.local`.
-
-## Live slash demo (2 minutes)
-
-[`script/SlashDemo.s.sol`](script/SlashDemo.s.sol) creates a second pool and vault on the same hook. Its mandate allows only **2 minutes** out of range, so the whole story fits in a demo:
-
-```bash
-source .env   # SEPOLIA_RPC_URL=...
-S="forge script script/SlashDemo.s.sol --rpc-url $SEPOLIA_RPC_URL"
-TX="--account <keystore> --broadcast --slow --gas-estimate-multiplier 1000"
-
-$S --sig "setup()" $TX                       # vault + bond + deposit; a trader pushes the price out of range
-$S --sig "status(address)" <VAULT>           # watch the out-of-range clock
-$S --sig "slash(address)" <VAULT> $TX        # after 2 min: bounty to reporter, rest to LPs, curator suspended
-$S --sig "withdraw(address)" <VAULT> $TX     # the LP exits with their share of the slashed bond
-```
-
-`--gas-estimate-multiplier 1000` is needed on Sepolia, because Foundry 1.4.1 underestimates contract-creation gas there by about 8×.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, the call flows, the trust model and the security notes.
 
 ## Build and test
 
@@ -79,30 +32,92 @@ Requires [Foundry](https://book.getfoundry.sh/). Uses solc 0.8.26 with the optim
 ```bash
 git submodule update --init --recursive
 forge build
-forge test
+forge test        # 103 tests, including fuzz and stateful invariant tests
 ```
-
-The suite has 54 tests, including fuzz and stateful invariant tests:
 
 | Suite | Covers |
 |---|---|
-| `PactHook.t.sol` | permission bits from address mining, registry, non-vault liquidity changes rejected, callbacks restricted to the PoolManager |
-| `PactVault.DepositWithdraw.t.sol` | share math, fees, slippage, fuzzed rounding |
-| `PactVault.Rebalance.t.sol` | too narrow, too wide, misaligned ticks, too soon, price moved too far in the same block, range must contain the price |
-| `PactVault.OutOfRange.t.sol` | out-of-range clock start and reset, exclusive upper bound, slash timing |
-| `PactVault.BondSlash.t.sol` | withdrawal delay, minimum-bond floor, slash effects, no double slash, withdraw with zero bond, curator can't move LP funds |
-| `PactFlow.t.sol` | happy path: bond → deposit → swaps → rebalance → withdraw |
-| `PactInvariants.t.sol` | only the vault changes liquidity; withdraw always succeeds; no rebalance while suspended; curator can't extract LP funds; vault is solvent |
+| `PactHook.t.sol` | permission bits, registry, multiple vaults per pool up to the cap, per-vault clocks, unregistering, non-vault liquidity changes rejected, callbacks restricted to the PoolManager |
+| `PactVault.DepositWithdraw.t.sol` | share math, fees, slippage, fuzzed rounding, deposits closed while curators are unbonded |
+| `PactVault.Rebalance.t.sol` | every mandate breach reverts, the vault only obeys its manager |
+| `PactVault.OutOfRange.t.sol` | clock start and reset, exclusive upper bound, slash timing |
+| `PactVault.BondSlash.t.sol` | bond delay, minimum-bond floor, slash effects, no double slash, withdrawals with a zero bond, curator can't move LP funds |
+| `PactManager.Modes.t.sol` | autonomous, approval and 2-of-3 flows, self-approval blocked, expiry, staleness after another execution, mandate re-checked at execution, config validation, no re-initialization |
+| `PactManager.SlashRevoke.t.sol` | only inactive curators are slashed, slashes are isolated per vault, time-locked add and remove, removed curators' liability, registry records, factory pruning |
+| `PactDecimals.t.sol` | USDC (6 decimals) / WETH (18 decimals) at a realistic price: faucet-sized deposits, WETH bond, rebalance, slash, withdraw |
+| `PactFlow.t.sol` | happy path |
+| `PactInvariants.t.sol` | only vaults change liquidity, withdraw always succeeds, no rebalance while suspended, curator can't extract LP funds, solvency, **vaults in the same pool stay isolated** |
 
-To run it locally on anvil: start `anvil`, then run `forge script script/DeployPactLocal.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <anvil key>`.
+## Deploy
 
-## Hook compatibility
+[`script/DeployPact.s.sol`](script/DeployPact.s.sol) deploys the registry, the manager implementation, the factory and the mined hook (with the factory as registrar). It then creates a **WETH/USDC** pool (0.30%) at 1 WETH ≈ 3,000 USDC and seeds a demo vault. Curator bonds are in WETH. If `DEMO_CURATOR_KEYS` (throwaway testnet keys) is set, it also registers demo curators and creates an Approval vault and a 2-of-3 Collaborative vault.
 
-The hook does not use dynamic fees, return deltas, upgradeable proxies or custom curves, so swaps route like a normal v4 pool. Liquidity provision is intentionally limited to the vault.
+| Network | Tokens |
+|---|---|
+| Sepolia | Circle's USDC `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` (6 decimals) and WETH9 `0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14` (18 decimals) |
+| Anvil | Mock `USDC` (6 decimals) and `WETH` (18 decimals), minted freely |
 
-## Known limitations (MVP)
+**Before deploying to Sepolia**, the deployer wallet needs:
+- Sepolia USDC from [faucet.circle.com](https://faucet.circle.com): 2 USDC for the demo vault, or 6 with the demo curators.
+- About 0.05 Sepolia ETH. The script wraps what it needs into WETH and sends the demo curators gas.
 
-- The start-of-block price check only catches manipulation **within a block**. Manipulation that spans blocks would need an external price reference; [`IPriceOracle`](src/interfaces/IPriceOracle.sol) is the placeholder for that.
-- The scope is one pool, one vault and one curator. There are no performance fees, and only standard ERC20 tokens are supported (no native ETH, no fee-on-transfer tokens).
-- A curator can be slashed only once, and suspension is permanent.
-- Not audited. This was built for a hackathon.
+```bash
+# Local
+anvil
+forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <anvil key 0>
+
+# Sepolia (always pass the gas multiplier)
+source .env   # SEPOLIA_RPC_URL=...
+forge script script/DeployPact.s.sol --rpc-url $SEPOLIA_RPC_URL --account pact-deployer --broadcast --slow \
+  --gas-estimate-multiplier 1000
+```
+
+Optional settings: `PACT_ETH_PRICE` (starting price, default 3000), `DEMO_USDC_PER_VAULT` (default 2), `DEMO_CURATOR_KEYS`, and `PACT_USDC`, `PACT_WETH`, `PACT_ROUTER` to use other addresses.
+
+`--gas-estimate-multiplier 1000` is needed on Sepolia, because Foundry 1.4.1 underestimates contract-creation gas there by about 8×.
+
+[`script/SlashDemo.s.sol`](script/SlashDemo.s.sol) creates a WETH/USDC 0.05% vault whose limit is only **2 minutes** out of range. It deposits 2 USDC, pushes the price out of range, then slashes and withdraws. That shows the whole accountability story live:
+
+```bash
+S="forge script script/SlashDemo.s.sol --rpc-url $SEPOLIA_RPC_URL"
+TX="--account pact-deployer --broadcast --slow --gas-estimate-multiplier 1000"
+$S --sig "setup(address,address,address,address)" <FACTORY> 0x2c872981cD2970BFb946baA2094A70A647e45Bf6 \
+   0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238 0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14 $TX
+$S --sig "status(address)" <VAULT>
+$S --sig "slash(address)" <VAULT> $TX       # after 2 minutes
+$S --sig "withdraw(address)" <VAULT> $TX
+```
+
+**Who creates what.** The deployer only deploys the protocol, once per network, and has no special powers afterwards. Anyone can create a pool (once per token pair and fee tier), any LP can create a vault in it and becomes that vault's owner, curators register themselves, and other LPs deposit into the vaults they like. The demo vaults exist only so the testnet app isn't empty.
+
+### v1 (still live on Sepolia)
+
+The original single-vault MVP is still deployed: hook `0x0A1C5cf673303A051798e0A5d38709d3e6688ac0`, vault `0x58581F0f8D45b62A367e66744947c56C2b500163`. Its source is in git history (commit `826d90f`). v2 needs a new hook, because hook permissions and the registrar are fixed when the hook is deployed, and pools are bound to their hook when they're created.
+
+## Web app
+
+[`web/`](web/) is a React + viem app. It contains:
+
+- **`/`** Landing page, with live protocol numbers.
+- **`/app`** Vaults, filterable by management mode.
+- **`/vaults/:address`** Vault page: position, curators with each one's slash countdown and a report button, proposals with approval progress, the mandate, owner controls, the curator panel (propose or rebalance, bonds), deposit and withdraw, a get-started checklist, and testnet tools.
+- **`/curators`** Curator directory, and **`/curators/:address`** profiles with on-chain and self-reported data shown separately.
+- **`/create`** Five-step vault creation: pool, rules, management, bonds, review.
+- **`/curator`** Curator hub: register, edit your profile, and see what needs your attention.
+
+The app never hand-types addresses or ABIs. `npm run sync` copies the ABIs from `out/` and the deployed addresses from `broadcast/DeployPact.s.sol/<chainId>/run-latest.json`.
+
+```bash
+forge build && cd web && npm install && npm run sync
+npm run dev                          # uses Sepolia if deployed there, else the local anvil chain
+VITE_CHAIN_ID=31337 npm run dev      # force local
+```
+
+## Known limitations
+
+- **Not audited.** Built for a hackathon. Don't use real funds.
+- The start-of-block price check only catches manipulation **within a block**. [`IPriceOracle`](src/interfaces/IPriceOracle.sol) is the placeholder for an external price reference.
+- Vault governance belongs to the vault creator (the owner), not to a vote weighted by LP shares. LPs are protected by the immutable mandate, by curator changes being time-locked, and by always being able to withdraw.
+- Each pool takes at most 8 vaults, which bounds the gas `afterSwap` adds to every swap. Vaults that never received a deposit can be pruned after a day.
+- The curator registry records counts, not performance. Returns have to be computed from vault data, and they depend on the market.
+- Only standard ERC20 tokens are supported: native ETH must be wrapped as WETH, and fee-on-transfer tokens aren't supported. The app reads each token's decimals and quotes prices in the stablecoin when the pair has one.

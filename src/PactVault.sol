@@ -22,13 +22,15 @@ import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmo
 
 import {IPactVault, Mandate} from "./interfaces/IPactVault.sol";
 import {IPactHook} from "./interfaces/IPactHook.sol";
+import {IPactManager} from "./interfaces/IPactManager.sol";
 
 /// @title PactVault
-/// @notice A single-pool LP vault managed by a bonded curator under an immutable mandate.
-///         LPs hold ERC20 shares: a pro-rata claim on the vault's position liquidity plus its idle tokens.
-///         The curator can only move the position within the mandate. If the position stays out of range
-///         for too long, anyone can slash the curator's bond into the vault and suspend the curator.
-///         Withdrawals never depend on the curator's status or bond.
+/// @notice A single-pool LP vault whose position is moved only through its PactManager, and only within an
+///         immutable mandate. LPs hold ERC20 shares: a pro-rata claim on the position liquidity plus idle tokens.
+///         Who may trigger a rebalance (one curator, curator + vault owner, or M-of-N curators) is decided by the
+///         manager; *whether* a rebalance is allowed is decided here, at execution time, every time.
+///         Curator bonds live in the manager; slashed bonds are credited to this vault's LPs.
+///         Withdrawals never depend on the manager, the curators or their bonds.
 contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -43,8 +45,6 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     ///         share-inflation attacks and keeps totalSupply > 0 forever.
     uint256 public constant MIN_SHARES = 1000;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
-    /// @notice Delay between requesting and executing a bond withdrawal.
-    uint256 public constant BOND_WITHDRAWAL_DELAY = 7 days;
 
     enum Action {
         Deposit,
@@ -64,17 +64,13 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     IHooks internal immutable hooks;
     PoolId internal immutable _poolId;
 
-    address public immutable curator;
+    /// @notice The PactManager: the only address that can trigger rebalances and credit slashed bonds.
+    address public immutable manager;
     int24 public immutable minWidthTicks;
     int24 public immutable maxWidthTicks;
     uint32 public immutable minRebalanceInterval;
     uint16 public immutable maxPriceDeviationBps;
     uint32 public immutable maxOutOfRangeDuration;
-    uint256 public immutable minBond;
-    uint16 public immutable slashBps;
-    uint16 public immutable reporterBountyBps;
-    /// @notice True if the bond is paid in currency0, false if in currency1.
-    bool public immutable bondIsCurrency0;
 
     // ------------------------------------------------------------------
     // State
@@ -89,23 +85,18 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     uint256 public idle0;
     uint256 public idle1;
 
-    /// @notice The curator's bond, held by this contract and kept separate from LP assets.
-    uint256 public bond;
-    uint256 public pendingBondWithdrawal;
-    uint256 public bondWithdrawalUnlockAt;
-    bool public curatorSuspended;
     uint256 public lastRebalance;
+    /// @inheritdoc IPactVault
+    uint64 public rebalanceCount;
 
     // ------------------------------------------------------------------
     // Errors
     // ------------------------------------------------------------------
 
     error NotPoolManager();
-    error NotCurator();
-    error CuratorIsSuspended();
-    error InsufficientBond();
+    error NotManager();
+    error DepositsClosed();
     error InvalidMandate();
-    error InvalidBondCurrency();
     error InvalidRange();
     error RangeNotContainingPrice();
     error RebalanceTooSoon();
@@ -114,10 +105,6 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     error DepositTooSmall();
     error EmptyVault();
     error Slippage();
-    error NoPendingWithdrawal();
-    error WithdrawalLocked();
-    error BondBelowMinimum();
-    error NotNegligent();
 
     // ------------------------------------------------------------------
     // Events
@@ -127,37 +114,28 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     event Withdraw(address indexed owner, uint256 shares, uint256 amount0, uint256 amount1);
     event Rebalance(int24 oldTickLower, int24 oldTickUpper, int24 newTickLower, int24 newTickUpper, uint128 liquidity);
     event FeesCollected(uint256 fees0, uint256 fees1);
-    event BondPosted(address indexed curator, uint256 amount, uint256 totalBond);
-    event BondWithdrawalRequested(uint256 amount, uint256 unlockAt);
-    event BondWithdrawn(uint256 amount, uint256 remainingBond);
-    event Slashed(address indexed reporter, uint256 slashAmount, uint256 bounty, uint256 toVault);
-    event CuratorSuspended(address indexed curator);
+    event SlashReceived(uint256 amount, bool inCurrency0);
 
-    modifier onlyCurator() {
-        if (msg.sender != curator) revert NotCurator();
+    modifier onlyManager() {
+        if (msg.sender != manager) revert NotManager();
         _;
     }
 
     /// @param m The mandate. Immutable after deployment.
-    /// @param bondCurrency_ The bond token. Must be one of the pool's two currencies, so slashed funds become LP assets.
     /// @param initialTickLower Starting lower tick, validated against the mandate.
     /// @param initialTickUpper Starting upper tick, validated against the mandate.
     constructor(
         IPoolManager _poolManager,
         Mandate memory m,
-        Currency bondCurrency_,
         int24 initialTickLower,
         int24 initialTickUpper,
         string memory name_,
         string memory symbol_
     ) ERC20(name_, symbol_) {
         if (
-            m.curator == address(0) || m.minWidthTicks <= 0 || m.minWidthTicks > m.maxWidthTicks
-                || m.slashBps > BPS || m.reporterBountyBps > BPS || m.maxPriceDeviationBps > BPS
-                || m.poolKey.currency0.isAddressZero() // MVP: ERC20 pools only
+            m.manager == address(0) || m.minWidthTicks <= 0 || m.minWidthTicks > m.maxWidthTicks
+                || m.maxPriceDeviationBps > BPS || m.maxOutOfRangeDuration == 0 || m.poolKey.currency0.isAddressZero() // ERC20 pools only
         ) revert InvalidMandate();
-        if (bondCurrency_ == m.poolKey.currency0) bondIsCurrency0 = true;
-        else if (!(bondCurrency_ == m.poolKey.currency1)) revert InvalidBondCurrency();
 
         poolManager = _poolManager;
         currency0 = m.poolKey.currency0;
@@ -167,15 +145,12 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         hooks = m.poolKey.hooks;
         _poolId = m.poolKey.toId();
 
-        curator = m.curator;
+        manager = m.manager;
         minWidthTicks = m.minWidthTicks;
         maxWidthTicks = m.maxWidthTicks;
         minRebalanceInterval = m.minRebalanceInterval;
         maxPriceDeviationBps = m.maxPriceDeviationBps;
         maxOutOfRangeDuration = m.maxOutOfRangeDuration;
-        minBond = m.minBond;
-        slashBps = m.slashBps;
-        reporterBountyBps = m.reporterBountyBps;
 
         _checkRangeShape(initialTickLower, initialTickUpper, m.poolKey.tickSpacing, m.minWidthTicks, m.maxWidthTicks);
         tickLower = initialTickLower;
@@ -188,7 +163,7 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
 
     /// @notice Deposits up to `amount0Max`/`amount1Max` and mints shares. The vault takes the largest pro-rata slice
     ///         of its current composition (position liquidity + idle tokens) those amounts can pay for.
-    /// @dev Reverts if the curator's bond is below `minBond` or the curator is suspended.
+    /// @dev Reverts while the manager reports deposits closed (a curator is under-bonded or suspended).
     /// @return shares Shares minted to the caller.
     /// @return amount0 Token0 actually paid.
     /// @return amount1 Token1 actually paid.
@@ -197,8 +172,7 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         nonReentrant
         returns (uint256 shares, uint256 amount0, uint256 amount1)
     {
-        if (curatorSuspended) revert CuratorIsSuspended();
-        if (bond < minBond) revert InsufficientBond();
+        if (!IPactManager(manager).depositsOpen()) revert DepositsClosed();
         if (amount0Max == 0 && amount1Max == 0) revert ZeroAmount();
         bytes memory res =
             poolManager.unlock(abi.encode(Action.Deposit, abi.encode(msg.sender, amount0Max, amount1Max)));
@@ -207,7 +181,7 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     }
 
     /// @notice Burns `shares` and returns the caller's pro-rata liquidity and idle tokens (including collected fees).
-    /// @dev Deliberately independent of curator status, suspension and bond.
+    /// @dev Deliberately independent of the manager, curator status, suspension and bonds.
     function withdraw(uint256 shares) external returns (uint256 amount0, uint256 amount1) {
         return withdraw(shares, 0, 0);
     }
@@ -226,19 +200,16 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     }
 
     // ------------------------------------------------------------------
-    // Curator functions
+    // Manager functions
     // ------------------------------------------------------------------
 
     /// @notice Moves the whole position to [newTickLower, newTickUpper). No swap happens: tokens that don't fit
     ///         the new range stay idle and still count toward share value.
     /// @dev Mandate checks: width and tick alignment, minimum interval, in-block price deviation, and the
-    ///      new range must contain the current tick.
-    function rebalance(int24 newTickLower, int24 newTickUpper) external nonReentrant onlyCurator {
-        if (curatorSuspended) revert CuratorIsSuspended();
-        _checkRangeShape(newTickLower, newTickUpper, tickSpacing, minWidthTicks, maxWidthTicks);
+    ///      new range must contain the current tick. They run here, at execution, however many parties approved.
+    function rebalance(int24 newTickLower, int24 newTickUpper) external nonReentrant onlyManager {
+        checkRange(newTickLower, newTickUpper);
         if (lastRebalance != 0 && block.timestamp < lastRebalance + minRebalanceInterval) revert RebalanceTooSoon();
-        (, int24 tick,,) = poolManager.getSlot0(_poolId);
-        if (tick < newTickLower || tick >= newTickUpper) revert RangeNotContainingPrice();
         uint256 deviation = priceDeviationBps();
         if (deviation > maxPriceDeviationBps) revert PriceDeviationTooHigh(deviation);
 
@@ -248,72 +219,18 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         uint128 newLiquidity = abi.decode(res, (uint128));
 
         lastRebalance = block.timestamp;
-        IPactHook(address(hooks)).onRangeChanged(_poolId);
+        ++rebalanceCount;
         emit Rebalance(oldLower, oldUpper, newTickLower, newTickUpper, newLiquidity);
     }
 
-    /// @notice Adds `amount` of the bond currency to the curator's bond.
-    function postBond(uint256 amount) external nonReentrant onlyCurator {
-        if (amount == 0) revert ZeroAmount();
-        _bondToken().safeTransferFrom(msg.sender, address(this), amount);
-        bond += amount;
-        emit BondPosted(msg.sender, amount, bond);
-    }
-
-    /// @notice Starts the withdrawal delay for `amount` of bond. Replaces any earlier request.
-    /// @dev The amount stays in `bond` (and stays slashable) until executed.
-    function requestBondWithdrawal(uint256 amount) external onlyCurator {
-        if (amount == 0) revert ZeroAmount();
-        if (amount > bond) revert InsufficientBond();
-        pendingBondWithdrawal = amount;
-        bondWithdrawalUnlockAt = block.timestamp + BOND_WITHDRAWAL_DELAY;
-        emit BondWithdrawalRequested(amount, bondWithdrawalUnlockAt);
-    }
-
-    /// @notice Pays out a requested bond withdrawal after the delay. Only ever pays the curator.
-    /// @dev While LPs (beyond the dead shares) are in the vault, the bond can't go below `minBond`.
-    ///      If the bond was slashed meanwhile, at most the remaining bond is paid.
-    function executeBondWithdrawal() external nonReentrant onlyCurator {
-        uint256 amount = pendingBondWithdrawal;
-        if (amount == 0) revert NoPendingWithdrawal();
-        if (block.timestamp < bondWithdrawalUnlockAt) revert WithdrawalLocked();
-        if (amount > bond) amount = bond;
-        uint256 remaining = bond - amount;
-        if (totalSupply() > MIN_SHARES && remaining < minBond) revert BondBelowMinimum();
-
-        pendingBondWithdrawal = 0;
-        bondWithdrawalUnlockAt = 0;
-        bond = remaining;
-        _bondToken().safeTransfer(curator, amount);
-        emit BondWithdrawn(amount, remaining);
-    }
-
-    // ------------------------------------------------------------------
-    // Slashing
-    // ------------------------------------------------------------------
-
-    /// @notice Slashes the curator if the position has been out of range longer than the mandate allows.
-    ///         Callable by anyone. The reporter gets `reporterBountyBps` of the slash, and the rest goes to LPs.
-    /// @dev One slash per curator: the curator is suspended and can't fix the range afterwards, so a later
-    ///      out-of-range period would be the same negligence episode.
-    function slashForNegligence() external nonReentrant {
-        if (curatorSuspended) revert CuratorIsSuspended();
-        uint256 since = IPactHook(address(hooks)).outOfRangeSince(_poolId);
-        if (since == 0 || block.timestamp - since <= maxOutOfRangeDuration) revert NotNegligent();
-
-        uint256 slashAmount = bond * slashBps / BPS;
-        uint256 bounty = slashAmount * reporterBountyBps / BPS;
-        uint256 toVault = slashAmount - bounty;
-
-        bond -= slashAmount;
-        if (bondIsCurrency0) idle0 += toVault;
-        else idle1 += toVault;
-        curatorSuspended = true;
-        IPactHook(address(hooks)).clearOutOfRange(_poolId);
-
-        if (bounty > 0) _bondToken().safeTransfer(msg.sender, bounty);
-        emit Slashed(msg.sender, slashAmount, bounty, toVault);
-        emit CuratorSuspended(curator);
+    /// @notice Credits `amount` of a slashed curator bond to the LPs. The manager must have approved the transfer.
+    /// @dev Pulled with transferFrom so the credited amount is exactly what arrived.
+    function receiveSlash(uint256 amount, bool inCurrency0) external nonReentrant onlyManager {
+        if (amount == 0) return;
+        IERC20(Currency.unwrap(inCurrency0 ? currency0 : currency1)).safeTransferFrom(manager, address(this), amount);
+        if (inCurrency0) idle0 += amount;
+        else idle1 += amount;
+        emit SlashReceived(amount, inCurrency0);
     }
 
     // ------------------------------------------------------------------
@@ -405,9 +322,11 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
             idle1 += uint256(uint128(d.amount1()));
         }
 
-        // 2. Switch range before adding: the hook checks adds against the vault's active range.
+        // 2. Switch range before adding: the hook checks adds against the range it has stored for this vault,
+        //    and restarts the vault's out-of-range clock for the new range.
         tickLower = newLower;
         tickUpper = newUpper;
+        IPactHook(address(hooks)).onRangeChanged(newLower, newUpper);
 
         // 3. Add as much liquidity as the idle balances allow; leftovers stay idle.
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(_poolId);
@@ -449,15 +368,12 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     function mandate() external view returns (Mandate memory) {
         return Mandate({
             poolKey: poolKey(),
-            curator: curator,
+            manager: manager,
             minWidthTicks: minWidthTicks,
             maxWidthTicks: maxWidthTicks,
             minRebalanceInterval: minRebalanceInterval,
             maxPriceDeviationBps: maxPriceDeviationBps,
-            maxOutOfRangeDuration: maxOutOfRangeDuration,
-            minBond: minBond,
-            slashBps: slashBps,
-            reporterBountyBps: reporterBountyBps
+            maxOutOfRangeDuration: maxOutOfRangeDuration
         });
     }
 
@@ -471,9 +387,16 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         return (minWidthTicks, maxWidthTicks);
     }
 
-    /// @notice The bond currency.
-    function bondCurrency() public view returns (Currency) {
-        return bondIsCurrency0 ? currency0 : currency1;
+    /// @inheritdoc IPactVault
+    function hasLPs() external view returns (bool) {
+        return totalSupply() > MIN_SHARES;
+    }
+
+    /// @inheritdoc IPactVault
+    function checkRange(int24 lower, int24 upper) public view {
+        _checkRangeShape(lower, upper, tickSpacing, minWidthTicks, maxWidthTicks);
+        (, int24 tick,,) = poolManager.getSlot0(_poolId);
+        if (tick < lower || tick >= upper) revert RangeNotContainingPrice();
     }
 
     /// @notice The vault's position liquidity.
@@ -585,9 +508,14 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     }
 
     /// @dev Largest share amount whose cost (rounded up in the vault's favour) fits within the budget.
-    function _sharesForBudget(uint256 max0, uint256 max1, DepositCtx memory ctx) internal view returns (uint256 shares) {
-        (uint256 total0, uint256 total1) =
-            _amountsForLiquidity(ctx.liquidity, ctx.tick, ctx.sqrtPriceX96, tickLower, tickUpper, true);
+    function _sharesForBudget(uint256 max0, uint256 max1, DepositCtx memory ctx)
+        internal
+        view
+        returns (uint256 shares)
+    {
+        (uint256 total0, uint256 total1) = _amountsForLiquidity(
+            ctx.liquidity, ctx.tick, ctx.sqrtPriceX96, tickLower, tickUpper, true
+        );
         total0 += idle0;
         total1 += idle1;
         if (total0 == 0 && total1 == 0) revert EmptyVault();
@@ -641,10 +569,6 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         } else {
             amount1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtUpper, liquidity, roundUp);
         }
-    }
-
-    function _bondToken() internal view returns (IERC20) {
-        return IERC20(Currency.unwrap(bondIsCurrency0 ? currency0 : currency1));
     }
 
     function _sub1(uint256 x) internal pure returns (uint256) {

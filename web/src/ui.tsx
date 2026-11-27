@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { fmtPrice, fmtToken, priceAt, shortAddr, tokenColor } from './format'
+import { fmtNum, fmtPrice, shortAddr, tokenColor } from './format'
+import type { Market } from './lib/market'
 
 // ---------------------------------------------------------------- primitives
 
@@ -20,10 +21,12 @@ export function TokenIcon({ symbol, size = 20 }: { symbol: string; size?: number
       style={{ width: size, height: size, fontSize: Math.max(9, size * 0.44), background: c.bg, color: c.fg }}
       aria-hidden="true"
     >
-      {(symbol.replace(/^TK/, '') || symbol).slice(0, size < 24 ? 1 : 2)}
+      {TOKEN_GLYPH[symbol.toUpperCase()] ?? (symbol.replace(/^TK/, '') || symbol).replace(/^W(?=[A-Z]{3})/, '').slice(0, 1)}
     </span>
   )
 }
+
+const TOKEN_GLYPH: Record<string, string> = { USDC: '$', USDT: '$', DAI: '◈', WETH: 'Ξ', ETH: 'Ξ', WBTC: '₿' }
 
 export function PairIcon({ a, b, size = 32 }: { a: string; b: string; size?: number }) {
   return (
@@ -127,7 +130,7 @@ export function TokenInput({
   symbol: string
   value: string
   onChange: (v: string) => void
-  balance?: bigint
+  balance?: number
   onMax?: () => void
   disabled?: boolean
 }) {
@@ -152,8 +155,8 @@ export function TokenInput({
       </span>
       {balance !== undefined && (
         <span className="token-input-foot">
-          Balance {fmtToken(balance)}
-          {onMax && balance > 0n && (
+          Balance {fmtNum(balance)}
+          {onMax && balance > 0 && (
             <button type="button" className="text-btn" onClick={onMax}>Max</button>
           )}
         </span>
@@ -171,7 +174,15 @@ export function Progress({ value, tone = 'neutral' }: { value: number; tone?: To
 }
 
 /** Price axis with the vault's range shaded and the current price marked. */
-export function RangeChart({ tick, lower, upper, quote }: { tick: number; lower: number; upper: number; quote: string }) {
+/** Price axis with the vault's range shaded and the current price marked. Prices come from `market`, so the axis
+ *  runs from low to high in the quote currency (ticks are mirrored when the market quotes token0 per token1). */
+export function RangeChart({ tick: rawTick, lower: rawLower, upper: rawUpper, market }: { tick: number; lower: number; upper: number; market: Market }) {
+  const m = market.invert ? -1 : 1
+  const tick = rawTick * m
+  const lower = Math.min(rawLower * m, rawUpper * m)
+  const upper = Math.max(rawLower * m, rawUpper * m)
+  const priceAt = (t: number) => market.price(t * m)
+  const quote = `${market.quote} per ${market.base}`
   const W = 640, H = 150, padX = 24, baseY = 112
   const width = upper - lower
   const span = Math.max(width * 2.2, Math.abs(tick - (lower + upper) / 2) * 2 + width * 1.2)
@@ -201,6 +212,85 @@ export function RangeChart({ tick, lower, upper, quote }: { tick: number; lower:
         Current {fmtPrice(priceAt(tick))}
       </text>
       <text x={(x(lower) + x(upper)) / 2} y={H - 4} textAnchor="middle" className="rc-caption">Vault range</text>
+    </svg>
+  )
+}
+
+// ---------------------------------------------------------------- additions for v2
+
+/** Deterministic avatar for an address: two hues from the address bytes. Not an identity claim. */
+export function Avatar({ address, size = 24 }: { address: string; size?: number }) {
+  const h1 = parseInt(address.slice(2, 6), 16) % 360
+  const h2 = (h1 + 40 + (parseInt(address.slice(6, 8), 16) % 140)) % 360
+  return (
+    <span
+      className="avatar"
+      aria-hidden="true"
+      style={{ width: size, height: size, background: `linear-gradient(135deg, hsl(${h1} 62% 56%), hsl(${h2} 58% 46%))` }}
+    />
+  )
+}
+
+export function Tag({ kind, children }: { kind: 'onchain' | 'self' | 'demo'; children?: ReactNode }) {
+  const label = children ?? (kind === 'onchain' ? 'On-chain' : kind === 'self' ? 'Self-reported' : 'Demo only')
+  return <span className={`tag tag-${kind}`}>{label}</span>
+}
+
+export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="empty">
+      <strong>{title}</strong>
+      {children && <p>{children}</p>}
+      {action}
+    </div>
+  )
+}
+
+export function Stat({ label, value, sub }: { label: ReactNode; value: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="figure">
+      <span className="figure-label">{label}</span>
+      <span className="figure-value">{value}</span>
+      {sub && <span className="figure-sub">{sub}</span>}
+    </div>
+  )
+}
+
+export function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
+  return (
+    <li className={ok ? 'ok' : 'fail'}>
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        {ok
+          ? <path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          : <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />}
+      </svg>
+      {children}
+    </li>
+  )
+}
+
+// ---------------------------------------------------------------- icons (24px grid, stroke)
+
+const ICONS: Record<string, ReactNode> = {
+  users: <><circle cx="9" cy="8" r="3.2" /><path d="M3.5 19c.6-3.2 2.9-5 5.5-5s4.9 1.8 5.5 5" /><path d="M15.5 5.2a3 3 0 0 1 0 5.6M17.5 14.4c1.6.6 2.7 2.1 3 4.6" /></>,
+  sliders: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
+  vote: <><rect x="4" y="11" width="16" height="9" rx="2" /><path d="M8 11V6.5A1.5 1.5 0 0 1 9.5 5h5A1.5 1.5 0 0 1 16 6.5V11" /><path d="m9.5 8 1.6 1.5L14.5 6.5" /></>,
+  exit: <><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" /><path d="M10 16l4-4-4-4M14 12H4" /></>,
+  lock: <><rect x="5" y="10.5" width="14" height="9.5" rx="2" /><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" /></>,
+  shield: <><path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z" /><path d="m9 12 2 2 4-4" /></>,
+  pool: <><path d="M3 15c2 0 2-1.5 4.5-1.5S10 15 12 15s2-1.5 4.5-1.5S19 15 21 15" /><path d="M3 19c2 0 2-1.5 4.5-1.5S10 19 12 19s2-1.5 4.5-1.5S19 19 21 19" /><path d="M12 4v7M9 8l3 3 3-3" /></>,
+  clock: <><circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" /></>,
+  layers: <><path d="m12 4 8 4-8 4-8-4z" /><path d="m4 12 8 4 8-4M4 16l8 4 8-4" /></>,
+  bolt: <path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" />,
+  user: <><circle cx="12" cy="8.5" r="3.5" /><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" /></>,
+  eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="2.8" /></>,
+  arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
+}
+
+export function Icon({ name, size = 20 }: { name: keyof typeof ICONS | string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {ICONS[name]}
     </svg>
   )
 }

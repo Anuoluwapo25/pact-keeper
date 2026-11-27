@@ -15,23 +15,42 @@ import {IPactVault} from "./interfaces/IPactVault.sol";
 import {IPactHook} from "./interfaces/IPactHook.sol";
 
 /// @title PactHook
-/// @notice Uniswap v4 hook for PactLiquidity. It (1) lets only the registered vault change liquidity in a
-///         pool, (2) records the pool price at the start of each block, and (3) tracks how long the vault's
-///         position has been out of range so negligence can be slashed.
-/// @dev Every IHooks entry point is restricted to the PoolManager by BaseHook's `onlyPoolManager`.
+/// @notice Uniswap v4 hook for PactLiquidity. For every pool that uses it, it (1) lets only registered Pact vaults
+///         change liquidity, and only in each vault's active, mandate-compliant range, (2) records the pool price at
+///         the start of each block, and (3) tracks, per vault, how long its position has been out of range so
+///         negligent curators can be slashed.
+/// @dev Several vaults can share a pool (each holds its own v4 position, keyed by the vault's address), up to
+///      MAX_VAULTS_PER_POOL so the work done in afterSwap stays bounded. Each vault's range and clock are kept here
+///      in one storage slot, so afterSwap makes no external calls. Every IHooks entry point is restricted to the
+///      PoolManager by BaseHook's `onlyPoolManager`.
 contract PactHook is BaseHook, IPactHook {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
 
-    /// @notice The only address allowed to register a vault for a pool. Set at deployment.
+    /// @notice Upper bound on vaults per pool. Bounds the gas afterSwap adds to every swap.
+    uint256 public constant MAX_VAULTS_PER_POOL = 8;
+
+    /// @notice The only address allowed to register and unregister vaults (the PactFactory). Set at deployment.
     address public immutable registrar;
 
-    /// @notice Authorized vault per pool. Set once, never changed.
-    mapping(PoolId => address) public vaultOf;
+    /// @notice A vault's tracked state, packed in one slot.
+    struct VaultState {
+        bool registered;
+        int24 tickLower;
+        int24 tickUpper;
+        int24 minWidthTicks;
+        int24 maxWidthTicks;
+        uint64 outOfRangeSince; // 0 while in range
+    }
+
+    /// @notice Tracked state per registered vault.
+    mapping(address => VaultState) public vaultState;
+    /// @notice The pool each registered vault belongs to.
+    mapping(address => PoolId) public poolOfVault;
+    /// @dev Registered vaults per pool.
+    mapping(PoolId => address[]) internal _vaults;
     /// @notice Block number in which `startOfBlockPrice` was last recorded.
     mapping(PoolId => uint256) public lastObservedBlock;
-    /// @inheritdoc IPactHook
-    mapping(PoolId => uint256) public outOfRangeSince;
     /// @dev Raw recorded price; read it through `getStartOfBlockPrice`.
     mapping(PoolId => uint160) internal startOfBlockPrice;
 
@@ -39,15 +58,21 @@ contract PactHook is BaseHook, IPactHook {
     error NotVault();
     error ZeroAddress();
     error WrongHook();
+    error PoolNotInitialized();
     error VaultAlreadyRegistered();
+    error VaultNotRegistered();
     error VaultPoolMismatch();
+    error TooManyVaults();
+    error VaultNotEmpty();
     error RangeNotActive();
     error InvalidRange();
 
     event VaultRegistered(PoolId indexed poolId, address indexed vault);
+    event VaultUnregistered(PoolId indexed poolId, address indexed vault);
     event StartOfBlockPriceRecorded(PoolId indexed poolId, uint256 indexed blockNumber, uint160 sqrtPriceX96);
-    event OutOfRangeStarted(PoolId indexed poolId, uint256 timestamp, int24 tick);
-    event OutOfRangeEnded(PoolId indexed poolId, uint256 timestamp, int24 tick);
+    event RangeChanged(address indexed vault, int24 tickLower, int24 tickUpper);
+    event OutOfRangeStarted(PoolId indexed poolId, address indexed vault, uint256 timestamp, int24 tick);
+    event OutOfRangeEnded(PoolId indexed poolId, address indexed vault, uint256 timestamp, int24 tick);
 
     constructor(IPoolManager _poolManager, address _registrar) BaseHook(_poolManager) {
         if (_registrar == address(0)) revert ZeroAddress();
@@ -75,22 +100,52 @@ contract PactHook is BaseHook, IPactHook {
     }
 
     // ------------------------------------------------------------------
-    // Registry
+    // Registry (registrar only)
     // ------------------------------------------------------------------
 
-    /// @notice Authorizes `vault` as the only liquidity provider for `key`. Can be called once per pool.
-    /// @dev Restricted to `registrar` so nobody can front-run registration with a fake vault.
-    /// @param key The pool, which must use this hook.
-    /// @param vault The PactVault for this pool. Its `poolId()` must match `key`.
+    /// @notice Authorizes `vault` to provide liquidity to `key`. A vault is registered once and for one pool.
+    /// @dev Restricted to `registrar` so nobody can register a fake vault. The vault's range and width limits are
+    ///      copied here so the swap path never calls out to vaults.
     function registerVault(PoolKey calldata key, address vault) external {
         if (msg.sender != registrar) revert NotRegistrar();
         if (vault == address(0)) revert ZeroAddress();
         if (address(key.hooks) != address(this)) revert WrongHook();
         PoolId id = key.toId();
-        if (vaultOf[id] != address(0)) revert VaultAlreadyRegistered();
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(id);
+        if (sqrtPriceX96 == 0) revert PoolNotInitialized();
+        if (vaultState[vault].registered) revert VaultAlreadyRegistered();
         if (PoolId.unwrap(IPactVault(vault).poolId()) != PoolId.unwrap(id)) revert VaultPoolMismatch();
-        vaultOf[id] = vault;
+        if (_vaults[id].length >= MAX_VAULTS_PER_POOL) revert TooManyVaults();
+
+        (int24 lower, int24 upper) = IPactVault(vault).activeRange();
+        (int24 minWidth, int24 maxWidth) = IPactVault(vault).widthLimits();
+        vaultState[vault] = VaultState(true, lower, upper, minWidth, maxWidth, 0);
+        poolOfVault[vault] = id;
+        _vaults[id].push(vault);
         emit VaultRegistered(id, vault);
+        _updateRangeStatus(id, vault, _currentTick(id));
+    }
+
+    /// @notice Frees the pool slot of a vault that never held liquidity. Registrar only.
+    function unregisterVault(address vault) external {
+        if (msg.sender != registrar) revert NotRegistrar();
+        if (!vaultState[vault].registered) revert VaultNotRegistered();
+        PoolId id = poolOfVault[vault];
+        VaultState memory v = vaultState[vault];
+        (uint128 liquidity,,) = poolManager.getPositionInfo(id, vault, v.tickLower, v.tickUpper, bytes32(0));
+        if (liquidity != 0) revert VaultNotEmpty();
+
+        address[] storage list = _vaults[id];
+        for (uint256 i; i < list.length; ++i) {
+            if (list[i] == vault) {
+                list[i] = list[list.length - 1];
+                list.pop();
+                break;
+            }
+        }
+        delete vaultState[vault];
+        poolOfVault[vault] = PoolId.wrap(bytes32(0));
+        emit VaultUnregistered(id, vault);
     }
 
     // ------------------------------------------------------------------
@@ -98,21 +153,20 @@ contract PactHook is BaseHook, IPactHook {
     // ------------------------------------------------------------------
 
     /// @inheritdoc IPactHook
-    function onRangeChanged(PoolId poolId) external {
-        if (msg.sender != vaultOf[poolId] || msg.sender == address(0)) revert NotVault();
+    function onRangeChanged(int24 tickLower, int24 tickUpper) external {
+        VaultState storage v = vaultState[msg.sender];
+        if (!v.registered) revert NotVault();
+        v.tickLower = tickLower;
+        v.tickUpper = tickUpper;
+        emit RangeChanged(msg.sender, tickLower, tickUpper);
         // New range: any previous episode is over; re-evaluate from scratch.
-        outOfRangeSince[poolId] = 0;
-        _updateRangeStatus(poolId, msg.sender);
-    }
-
-    /// @inheritdoc IPactHook
-    function clearOutOfRange(PoolId poolId) external {
-        if (msg.sender != vaultOf[poolId] || msg.sender == address(0)) revert NotVault();
-        if (outOfRangeSince[poolId] != 0) {
-            outOfRangeSince[poolId] = 0;
-            (, int24 tick,,) = poolManager.getSlot0(poolId);
-            emit OutOfRangeEnded(poolId, block.timestamp, tick);
+        PoolId id = poolOfVault[msg.sender];
+        int24 tick = _currentTick(id);
+        if (v.outOfRangeSince != 0) {
+            v.outOfRangeSince = 0;
+            emit OutOfRangeEnded(id, msg.sender, block.timestamp, tick);
         }
+        _updateRangeStatus(id, msg.sender, tick);
     }
 
     // ------------------------------------------------------------------
@@ -127,35 +181,44 @@ contract PactHook is BaseHook, IPactHook {
         (sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
     }
 
+    /// @inheritdoc IPactHook
+    function outOfRangeSince(address vault) external view returns (uint256) {
+        return vaultState[vault].outOfRangeSince;
+    }
+
+    /// @notice All vaults registered for a pool.
+    function vaultsOf(PoolId poolId) external view returns (address[] memory) {
+        return _vaults[poolId];
+    }
+
     // ------------------------------------------------------------------
     // Hook callbacks
     // ------------------------------------------------------------------
 
-    function _beforeAddLiquidity(address sender, PoolKey calldata key, ModifyLiquidityParams calldata params, bytes calldata)
-        internal
-        view
-        override
-        returns (bytes4)
-    {
-        address vault = _requireVault(sender, key.toId());
+    function _beforeAddLiquidity(
+        address sender,
+        PoolKey calldata key,
+        ModifyLiquidityParams calldata params,
+        bytes calldata
+    ) internal view override returns (bytes4) {
+        VaultState memory v = _requireVault(sender, key.toId());
         // Defense in depth: the vault may only add to its own active, mandate-compliant range.
-        (int24 lower, int24 upper) = IPactVault(vault).activeRange();
-        if (params.tickLower != lower || params.tickUpper != upper) revert RangeNotActive();
-        (int24 minWidth, int24 maxWidth) = IPactVault(vault).widthLimits();
-        int24 width = upper - lower;
-        if (width < minWidth || width > maxWidth || lower % key.tickSpacing != 0 || upper % key.tickSpacing != 0) {
-            revert InvalidRange();
-        }
+        if (params.tickLower != v.tickLower || params.tickUpper != v.tickUpper) revert RangeNotActive();
+        int24 width = v.tickUpper - v.tickLower;
+        if (
+            width < v.minWidthTicks || width > v.maxWidthTicks || v.tickLower % key.tickSpacing != 0
+                || v.tickUpper % key.tickSpacing != 0
+        ) revert InvalidRange();
         return this.beforeAddLiquidity.selector;
     }
 
-    /// @dev Also receives the vault's zero-delta "pokes" (v4 routes liquidityDelta <= 0 here).
-    function _beforeRemoveLiquidity(address sender, PoolKey calldata key, ModifyLiquidityParams calldata, bytes calldata)
-        internal
-        view
-        override
-        returns (bytes4)
-    {
+    /// @dev Also receives the vaults' zero-delta "pokes" (v4 routes liquidityDelta <= 0 here).
+    function _beforeRemoveLiquidity(
+        address sender,
+        PoolKey calldata key,
+        ModifyLiquidityParams calldata,
+        bytes calldata
+    ) internal view override returns (bytes4) {
         _requireVault(sender, key.toId());
         return this.beforeRemoveLiquidity.selector;
     }
@@ -181,8 +244,14 @@ contract PactHook is BaseHook, IPactHook {
         returns (bytes4, int128)
     {
         PoolId id = key.toId();
-        address vault = vaultOf[id];
-        if (vault != address(0)) _updateRangeStatus(id, vault);
+        address[] storage list = _vaults[id];
+        uint256 n = list.length;
+        if (n != 0) {
+            int24 tick = _currentTick(id);
+            for (uint256 i; i < n; ++i) {
+                _updateRangeStatus(id, list[i], tick);
+            }
+        }
         return (this.afterSwap.selector, 0);
     }
 
@@ -190,23 +259,26 @@ contract PactHook is BaseHook, IPactHook {
     // Internal
     // ------------------------------------------------------------------
 
-    function _requireVault(address sender, PoolId id) internal view returns (address vault) {
-        vault = vaultOf[id];
-        if (vault == address(0) || sender != vault) revert NotVault();
+    function _requireVault(address sender, PoolId id) internal view returns (VaultState memory v) {
+        v = vaultState[sender];
+        if (!v.registered || PoolId.unwrap(poolOfVault[sender]) != PoolId.unwrap(id)) revert NotVault();
+    }
+
+    function _currentTick(PoolId id) internal view returns (int24 tick) {
+        (, tick,,) = poolManager.getSlot0(id);
     }
 
     /// @dev A position is active when tickLower <= tick < tickUpper (same rule as the v4 pool).
-    function _updateRangeStatus(PoolId id, address vault) internal {
-        (int24 lower, int24 upper) = IPactVault(vault).activeRange();
-        (, int24 tick,,) = poolManager.getSlot0(id);
-        bool inRange = tick >= lower && tick < upper;
-        uint256 since = outOfRangeSince[id];
+    function _updateRangeStatus(PoolId id, address vault, int24 tick) internal {
+        VaultState storage v = vaultState[vault];
+        bool inRange = tick >= v.tickLower && tick < v.tickUpper;
+        uint64 since = v.outOfRangeSince;
         if (!inRange && since == 0) {
-            outOfRangeSince[id] = block.timestamp;
-            emit OutOfRangeStarted(id, block.timestamp, tick);
+            v.outOfRangeSince = uint64(block.timestamp);
+            emit OutOfRangeStarted(id, vault, block.timestamp, tick);
         } else if (inRange && since != 0) {
-            outOfRangeSince[id] = 0;
-            emit OutOfRangeEnded(id, block.timestamp, tick);
+            v.outOfRangeSince = 0;
+            emit OutOfRangeEnded(id, vault, block.timestamp, tick);
         }
     }
 }

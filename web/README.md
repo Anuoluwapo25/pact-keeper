@@ -1,11 +1,15 @@
-# PactLiquidity demo app
+# Pact web app
 
-React + viem front end for the PactLiquidity contracts on Ethereum Sepolia. Contract addresses live in [`src/config.ts`](src/config.ts).
+React + viem front end for PactLiquidity v2. Routes: `/` landing, `/app` vaults, `/vaults/:address`, `/curators`, `/curators/:address`, `/create`, `/curator`.
+
+Contract ABIs and addresses are generated, never typed by hand:
 
 ```bash
+cd .. && forge build && cd web
 npm install
-npm run dev     # http://localhost:5173
-npm run build   # static build in dist/
+npm run sync      # ABIs from ../out, addresses from ../broadcast/DeployPact.s.sol/<chainId>/run-latest.json
+npm run dev       # Sepolia if deployed there, otherwise the local anvil chain (VITE_CHAIN_ID overrides)
+npm run build
 ```
 
-Open a different vault (such as the one created by `script/SlashDemo.s.sol`) with the address field, or with `?vault=0x...` in the URL.
+Set `VITE_RPC_URL` in `.env.local` to use your own RPC. Never commit a URL that contains a key. `vercel.json` and `public/_redirects` send every path to `index.html` for client-side routing.

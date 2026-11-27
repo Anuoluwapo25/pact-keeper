@@ -1,0 +1,158 @@
+import { useMemo, useState } from 'react'
+import { bondAmount, bondSymbol, listVaults, MODE_NAME, MODE_SHORT, type Mode, type VaultSummary } from '../lib/data'
+import type { Market } from '../lib/market'
+import { useLoad } from '../lib/app'
+import { Link, navigate } from '../lib/router'
+import { PageHead } from '../components/Shell'
+import { Avatar, Badge, Empty, PairIcon, Stat } from '../ui'
+import { fmtNum, fmtPrice } from '../format'
+
+const FILTERS: { value: 'all' | Mode; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 0, label: 'Autonomous' },
+  { value: 1, label: 'Approval' },
+  { value: 2, label: 'Collaborative' },
+]
+
+export default function Explore() {
+  const { data: vaults, error } = useLoad(listVaults, [], 15_000)
+  const [filter, setFilter] = useState<'all' | Mode>('all')
+
+  const shown = useMemo(() => (vaults ?? []).filter((v) => filter === 'all' || v.config.mode === filter), [vaults, filter])
+  const pools = useMemo(() => groupPools(vaults ?? []), [vaults])
+  const curators = new Set((vaults ?? []).flatMap((v) => v.curators.filter((c) => c.active).map((c) => c.address.toLowerCase())))
+  const quotes = new Set((vaults ?? []).map((v) => v.market.quote))
+  const tvl = (vaults ?? []).reduce((s, v) => s + v.tvl, 0)
+  const bonded = (vaults ?? []).reduce((s, v) => s + v.curators.filter((c) => c.active).reduce((t, c) => t + bondAmount(v, c.bond), 0), 0)
+  const bondSyms = new Set((vaults ?? []).map(bondSymbol))
+
+  return (
+    <>
+      <PageHead
+        title="Vaults"
+        lede="Every vault has its own mandate, management mode and curators. All of it is enforced on-chain, and you can withdraw at any time."
+        action={<Link className="btn btn-primary" to="/create">Create a vault</Link>}
+      />
+
+      <section className="figures" aria-label="Protocol">
+        <Stat label="Vaults" value={vaults ? vaults.length : '—'} sub={`${pools.length} pool${pools.length === 1 ? '' : 's'}`} />
+        <Stat label="Value in vaults" value={vaults ? (quotes.size === 1 ? `${fmtNum(tvl)} ${[...quotes][0]}` : `${quotes.size} quote tokens`) : '—'} sub="At current pool prices" />
+        <Stat label="Active curators" value={vaults ? curators.size : '—'} sub="Across all vaults" />
+        <Stat label="Curator bonds at stake" value={vaults ? (bondSyms.size === 1 ? `${fmtNum(bonded)} ${[...bondSyms][0]}` : '—') : '—'} sub="Slashable for negligence" />
+      </section>
+
+      {error && <div className="notice notice-error">Couldn’t load vaults. {error}</div>}
+
+      <div className="toolbar">
+        <div className="chips" role="tablist" aria-label="Filter by management mode">
+          {FILTERS.map((f) => (
+            <button key={String(f.value)} type="button" className={filter === f.value ? 'chip active' : 'chip'} onClick={() => setFilter(f.value)}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {!vaults ? (
+        <div className="card"><div className="sk sk-chart" /></div>
+      ) : shown.length === 0 ? (
+        <Empty title="No vaults here yet" action={<Link className="btn btn-secondary btn-sm" to="/create">Create the first one</Link>}>
+          {filter === 'all' ? 'Anyone can create a vault with their own mandate and curators.' : `No ${MODE_NAME[filter as Mode]} vaults yet.`}
+        </Empty>
+      ) : (
+        <div className="table-card card">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Vault</th>
+                <th>Management</th>
+                <th>Curators</th>
+                <th className="num-col">Value</th>
+                <th>Position</th>
+                <th>Deposits</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((v) => (
+                <tr key={v.address} onClick={() => navigate(`/vaults/${v.address}`)} className="clickable">
+                  <td>
+                    <Link to={`/vaults/${v.address}`} className="vault-cell" onClick={(e) => e.stopPropagation()}>
+                      <PairIcon a={v.market.base} b={v.market.quote} size={28} />
+                      <span>
+                        <strong>{v.market.base} / {v.market.quote}</strong>
+                        <span className="subtle">{v.name}</span>
+                      </span>
+                    </Link>
+                  </td>
+                  <td>
+                    <ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} />
+                  </td>
+                  <td><CuratorStack v={v} /></td>
+                  <td className="num-col num">{fmtNum(v.tvl)} {v.market.quote}</td>
+                  <td><Badge tone={v.inRange ? 'positive' : 'warning'}>{v.inRange ? 'In range' : 'Out of range'}</Badge></td>
+                  <td>{v.depositsOpen ? <span className="subtle">Open</span> : <Badge tone="neutral">Closed</Badge>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {pools.length > 0 && (
+        <section className="section">
+          <h2 className="section-h">Pact pools</h2>
+          <p className="card-lede">Uniswap v4 pools created with the Pact hook. Only registered vaults can provide liquidity in them, each in its own position. Swaps work like in any other pool.</p>
+          <div className="pool-grid">
+            {pools.map((p) => (
+              <div className="card pool-card" key={p.poolId}>
+                <div className="pool-card-head">
+                  <PairIcon a={p.market.base} b={p.market.quote} size={26} />
+                  <strong>{p.market.base} / {p.market.quote}</strong>
+                  <span className="subtle">{(p.fee / 10000).toFixed(2)}%</span>
+                </div>
+                <dl className="kv-list">
+                  <div className="kv"><dt>Price</dt><dd>{fmtPrice(p.market.price(p.tick))} {p.market.quote}</dd></div>
+                  <div className="kv"><dt>Vaults</dt><dd>{p.count} of 8</dd></div>
+                </dl>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  )
+}
+
+export function ModeLabel({ mode, threshold, curators }: { mode: Mode; threshold: number; curators: number }) {
+  return (
+    <span className="mode-label">
+      <span className={`mode-dot mode-${mode}`} aria-hidden="true" />
+      <span>
+        <strong>{MODE_NAME[mode]}{mode === 2 ? ` · ${threshold} approval${threshold === 1 ? '' : 's'}` : ''}</strong>
+        <span className="subtle">{mode === 2 ? `${curators} curators approve each other` : MODE_SHORT[mode]}</span>
+      </span>
+    </span>
+  )
+}
+
+function CuratorStack({ v }: { v: VaultSummary }) {
+  const active = v.curators.filter((c) => c.active)
+  return (
+    <span className="avatar-stack" title={active.map((c) => c.name ?? c.address).join(', ')}>
+      {active.slice(0, 4).map((c) => (
+        <span key={c.address} className={c.suspended ? 'suspended' : undefined}><Avatar address={c.address} size={22} /></span>
+      ))}
+      <span className="subtle">{active.length === 1 ? active[0].name ?? '1 curator' : `${active.length} curators`}</span>
+    </span>
+  )
+}
+
+function groupPools(vaults: VaultSummary[]) {
+  const map = new Map<string, { poolId: string; symbols: [string, string]; market: Market; fee: number; tick: number; count: number }>()
+  for (const v of vaults) {
+    const p = map.get(v.poolId)
+    if (p) p.count++
+    else map.set(v.poolId, { poolId: v.poolId, symbols: v.symbols, market: v.market, fee: v.key.fee, tick: v.tick, count: 1 })
+  }
+  return [...map.values()]
+}

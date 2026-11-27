@@ -2,10 +2,9 @@
 pragma solidity ^0.8.26;
 
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
-import {IPactVault} from "../../src/interfaces/IPactVault.sol";
 
 /// @dev Minimal IPactVault for testing the hook in isolation.
-contract MockVault is IPactVault {
+contract MockVault {
     PoolId public poolId;
     int24 public lower;
     int24 public upper;

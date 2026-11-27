@@ -9,6 +9,8 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
@@ -17,7 +19,8 @@ import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 import {PactHook} from "../src/PactHook.sol";
 import {MockVault} from "./mocks/MockVault.sol";
 
-/// @notice Step 1: hook permissions, mined deployment, registry, access control, start-of-block price.
+/// @notice Hook permissions, mined deployment, multi-vault registry, access control, per-vault out-of-range clocks,
+///         start-of-block price.
 contract PactHookTest is Test, Deployers {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for *;
@@ -52,12 +55,91 @@ contract PactHookTest is Test, Deployers {
 
         vm.prank(registrar);
         hook.registerVault(key, address(v));
-        assertEq(hook.vaultOf(id), address(v));
+        assertEq(hook.vaultsOf(id).length, 1);
+        assertEq(hook.vaultsOf(id)[0], address(v));
+        (bool registered, int24 lo, int24 hi,,,) = hook.vaultState(address(v));
+        assertTrue(registered);
+        assertEq(lo, -600);
+        assertEq(hi, 600);
 
-        MockVault v2 = new MockVault(id, -600, 600);
         vm.prank(registrar);
         vm.expectRevert(PactHook.VaultAlreadyRegistered.selector);
-        hook.registerVault(key, address(v2));
+        hook.registerVault(key, address(v));
+    }
+
+    function test_severalVaultsPerPool_upToCap() public {
+        uint256 cap = hook.MAX_VAULTS_PER_POOL();
+        for (uint256 i; i < cap; ++i) {
+            MockVault v = new MockVault(id, -600, 600);
+            vm.prank(registrar);
+            hook.registerVault(key, address(v));
+        }
+        assertEq(hook.vaultsOf(id).length, cap);
+        MockVault extra = new MockVault(id, -600, 600);
+        vm.prank(registrar);
+        vm.expectRevert(PactHook.TooManyVaults.selector);
+        hook.registerVault(key, address(extra));
+    }
+
+    function test_registerVault_rejectsUninitializedPool() public {
+        PoolKey memory k2 = PoolKey(currency0, currency1, 500, 60, IHooks(address(hook)));
+        MockVault v = new MockVault(k2.toId(), -600, 600);
+        vm.prank(registrar);
+        vm.expectRevert(PactHook.PoolNotInitialized.selector);
+        hook.registerVault(k2, address(v));
+    }
+
+    function test_outOfRangeClock_isPerVault() public {
+        MockVault narrow = new MockVault(id, -120, 120);
+        MockVault wide = new MockVault(id, -1200, 1200);
+        vm.startPrank(registrar);
+        hook.registerVault(key, address(narrow));
+        hook.registerVault(key, address(wide));
+        vm.stopPrank();
+
+        vm.warp(5000);
+        _moveTo(-600); // outside the narrow vault, inside the wide one
+        assertEq(hook.outOfRangeSince(address(narrow)), 5000);
+        assertEq(hook.outOfRangeSince(address(wide)), 0);
+
+        vm.warp(6000);
+        _moveTo(-1500); // now outside both; the narrow vault's clock keeps its start
+        assertEq(hook.outOfRangeSince(address(narrow)), 5000);
+        assertEq(hook.outOfRangeSince(address(wide)), 6000);
+
+        _moveTo(0); // back inside both
+        assertEq(hook.outOfRangeSince(address(narrow)), 0);
+        assertEq(hook.outOfRangeSince(address(wide)), 0);
+    }
+
+    function test_onRangeChanged_updatesStoredRange_andClock() public {
+        MockVault v = new MockVault(id, -120, 120);
+        vm.prank(registrar);
+        hook.registerVault(key, address(v));
+        _moveTo(-600);
+        assertGt(hook.outOfRangeSince(address(v)), 0);
+
+        vm.prank(address(v));
+        hook.onRangeChanged(-900, -300);
+        (, int24 lo, int24 hi,,,) = hook.vaultState(address(v));
+        assertEq(lo, -900);
+        assertEq(hi, -300);
+        assertEq(hook.outOfRangeSince(address(v)), 0);
+    }
+
+    function test_unregisterVault_onlyRegistrar_freesSlot() public {
+        MockVault v = new MockVault(id, -600, 600);
+        vm.prank(registrar);
+        hook.registerVault(key, address(v));
+
+        vm.expectRevert(PactHook.NotRegistrar.selector);
+        hook.unregisterVault(address(v));
+
+        vm.prank(registrar);
+        hook.unregisterVault(address(v));
+        assertEq(hook.vaultsOf(id).length, 0);
+        (bool registered,,,,,) = hook.vaultState(address(v));
+        assertFalse(registered);
     }
 
     function test_registerVault_rejectsMismatchedPool() public {
@@ -89,7 +171,9 @@ contract PactHookTest is Test, Deployers {
         vm.expectRevert(BaseHook.NotPoolManager.selector);
         hook.beforeSwap(address(this), key, SwapParams(true, -1, MIN_PRICE_LIMIT), ZERO_BYTES);
         vm.expectRevert(BaseHook.NotPoolManager.selector);
-        hook.afterSwap(address(this), key, SwapParams(true, -1, MIN_PRICE_LIMIT), BalanceDeltaLibrary.ZERO_DELTA, ZERO_BYTES);
+        hook.afterSwap(
+            address(this), key, SwapParams(true, -1, MIN_PRICE_LIMIT), BalanceDeltaLibrary.ZERO_DELTA, ZERO_BYTES
+        );
         vm.expectRevert(BaseHook.NotPoolManager.selector);
         hook.beforeAddLiquidity(address(this), key, ModifyLiquidityParams(-600, 600, 1, 0), ZERO_BYTES);
         vm.expectRevert(BaseHook.NotPoolManager.selector);
@@ -98,14 +182,24 @@ contract PactHookTest is Test, Deployers {
 
     function test_vaultOnlyTrackingFunctions() public {
         vm.expectRevert(PactHook.NotVault.selector);
-        hook.onRangeChanged(id);
-        vm.expectRevert(PactHook.NotVault.selector);
-        hook.clearOutOfRange(id);
+        hook.onRangeChanged(-600, 600);
     }
 
     function test_startOfBlockPrice_isCurrentWhenNoSwapThisBlock() public view {
         (uint160 p,,,) = manager.getSlot0(id);
         assertEq(hook.getStartOfBlockPrice(id), p);
+    }
+
+    /// @dev The pool has no liquidity, so a swap just moves the price to the limit.
+    function _moveTo(int24 tick) internal {
+        (, int24 current,,) = manager.getSlot0(id);
+        bool zeroForOne = tick < current;
+        swapRouter.swap(
+            key,
+            SwapParams(zeroForOne, -1e18, TickMath.getSqrtPriceAtTick(tick)),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ZERO_BYTES
+        );
     }
 
     function _wrapped(bytes4 hookSelector, bytes4 reason) internal view returns (bytes memory) {
