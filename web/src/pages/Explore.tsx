@@ -50,7 +50,7 @@ export default function Explore() {
     <>
       <PageHead
         title="Vaults"
-        lede="Every vault has its own mandate, management mode and curators. All of it is enforced on-chain, and you can withdraw at any time."
+        lede="Pick a curator you can verify. Withdraw any time."
         action={<Link className="btn btn-primary" to="/create">Create a vault</Link>}
       />
 

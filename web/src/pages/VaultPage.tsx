@@ -39,6 +39,8 @@ export default function VaultPage({ address }: { address: string }) {
   return <Vault v={v} chainNow={chainNow} />
 }
 
+type VaultTab = 'overview' | 'curators' | 'proposals' | 'rules' | 'history'
+
 function Vault({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
   const { account } = useApp()
   const [sym0, sym1] = v.symbols
@@ -52,6 +54,24 @@ function Vault({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
   const elapsed = v.outOfRangeSince ? Math.max(0, chainNow - v.outOfRangeSince) : 0
   const anySlashable = v.curators.some((c) => c.slashable)
   const userFrac = v.user && v.totalSupply > 0n ? Number(v.user.shares) / Number(v.totalSupply) : 0
+
+  const pending = v.proposals.filter((p) => p.status === 'pending').length
+  const tabs: { id: VaultTab; label: string; count?: number }[] = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'curators', label: v.seat ? 'Curator & seat' : 'Curators', count: anySlashable ? 1 : undefined },
+    ...(v.config.mode !== 0 ? [{ id: 'proposals' as const, label: 'Proposals', count: pending || undefined }] : []),
+    { id: 'rules', label: 'Rules' },
+    { id: 'history', label: 'History' },
+  ]
+  // Tabs can be linked: /vaults/0x…#curators
+  const [tab, setTabState] = useState<VaultTab>(() => {
+    const h = location.hash.slice(1) as VaultTab
+    return tabs.some((t) => t.id === h) ? h : 'overview'
+  })
+  const setTab = (t: VaultTab) => {
+    setTabState(t)
+    history.replaceState(null, '', t === 'overview' ? location.pathname : `#${t}`)
+  }
 
   let status: { tone: Tone; label: string } = { tone: 'positive', label: 'Active' }
   if (anySlashable) status = { tone: 'negative', label: 'Curator slashable' }
@@ -95,29 +115,41 @@ function Vault({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
 
       <div className="layout">
         <div className="main-col">
-          <Card title="Position" action={<Badge tone={v.inRange ? 'positive' : 'warning'}>{v.inRange ? 'In range' : 'Out of range'}</Badge>}>
-            <RangeChart tick={v.tick} lower={v.lower} upper={v.upper} market={v.market} />
-            <dl className="kv-grid">
-              <Row label="Min price">{fmtPrice(v.market.range(v.lower, v.upper)[0])}</Row>
-              <Row label="Max price">{fmtPrice(v.market.range(v.lower, v.upper)[1])}</Row>
-              <Row label="Current price">{fmtPrice(price)}</Row>
-            </dl>
-            <Composition v={v} price={price} />
-          </Card>
+          <nav className="ptabs" role="tablist" aria-label="Vault sections">
+            {tabs.map((t) => (
+              <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} className={tab === t.id ? 'ptab active' : 'ptab'} onClick={() => setTab(t.id)}>
+                {t.label}
+                {t.count ? <span className="ptab-count">{t.count}</span> : null}
+              </button>
+            ))}
+          </nav>
 
-          <PerformanceCard v={v} />
+          {tab === 'overview' && (
+            <>
+              <PerformanceCard v={v} />
+              <Card title="Position" action={<Badge tone={v.inRange ? 'positive' : 'warning'}>{v.inRange ? 'In range' : 'Out of range'}</Badge>}>
+                <RangeChart tick={v.tick} lower={v.lower} upper={v.upper} market={v.market} />
+                <dl className="kv-grid">
+                  <Row label="Min price">{fmtPrice(v.market.range(v.lower, v.upper)[0])}</Row>
+                  <Row label="Max price">{fmtPrice(v.market.range(v.lower, v.upper)[1])}</Row>
+                  <Row label="Current price">{fmtPrice(price)}</Row>
+                </dl>
+                <Composition v={v} price={price} />
+              </Card>
+            </>
+          )}
 
-          {v.seat && <SeatCard v={v} />}
+          {tab === 'curators' && (
+            <>
+              {v.seat && <SeatCard v={v} />}
+              <Management v={v} chainNow={chainNow} elapsed={elapsed} bondSym={bondSym} />
+              {isOwner && <OwnerPanel v={v} chainNow={chainNow} />}
+            </>
+          )}
 
-          <Management v={v} chainNow={chainNow} elapsed={elapsed} bondSym={bondSym} />
-
-          {v.config.mode !== 0 && <Proposals v={v} chainNow={chainNow} />}
-
-          <MandateCard v={v} bondSym={bondSym} />
-
-          {isOwner && <OwnerPanel v={v} chainNow={chainNow} />}
-
-          <ActivityCard v={v} />
+          {tab === 'proposals' && <Proposals v={v} chainNow={chainNow} />}
+          {tab === 'rules' && <MandateCard v={v} bondSym={bondSym} />}
+          {tab === 'history' && <ActivityCard v={v} />}
         </div>
 
         <aside className="side-col">
@@ -166,9 +198,9 @@ function Composition({ v, price }: { v: VaultDetail; price: number }) {
 // ---------------------------------------------------------------- management + accountability
 
 const MODE_EXPLAIN = [
-  'One curator moves the position directly, within the mandate. Fastest, and you rely on one curator.',
-  'A curator proposes each move. Nothing happens until the vault owner approves it. The mandate is checked again when it executes.',
-  'A curator proposes each move, and other curators must approve it before it can execute. Nobody can approve their own proposal.',
+  'One curator moves the position, within the rules.',
+  'Curators propose. The owner approves.',
+  'Curators propose. Other curators approve.',
 ]
 
 function Management({ v, chainNow, elapsed, bondSym }: { v: VaultDetail; chainNow: number; elapsed: number; bondSym: string }) {
@@ -178,9 +210,9 @@ function Management({ v, chainNow, elapsed, bondSym }: { v: VaultDetail; chainNo
   const bounty = (b: bigint) => (slashAmt(b) * BigInt(v.config.reporterBountyBps)) / 10000n
 
   let summary: string
-  if (v.inRange) summary = 'The position is in range. If it stays out of range longer than the mandate allows, curators who did nothing about it can be slashed by anyone.'
-  else if (v.outOfRangeSince === 0) summary = 'The position is out of range. The clock starts with the next swap.'
-  else summary = `Out of range for ${fmtDuration(elapsed)} (limit ${fmtDuration(v.maxOutOfRange)}). Each curator’s clock restarts when they propose, approve or rebalance, so only curators who did nothing get slashed.`
+  if (v.inRange) summary = 'In range. Curators who leave it out of range too long can be slashed.'
+  else if (v.outOfRangeSince === 0) summary = 'Out of range. The clock starts with the next swap.'
+  else summary = `Out of range for ${fmtDuration(elapsed)} (limit ${fmtDuration(v.maxOutOfRange)}). Acting restarts a curator’s own clock.`
 
   return (
     <Card title="Management" action={<ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} seat={!!v.seat} />}>
@@ -254,7 +286,7 @@ function Proposals({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
 
   return (
     <Card title="Proposals" action={v.proposals.length > 4 && <button className="text-btn" onClick={() => setShowAll((s) => !s)}>{showAll ? 'Show recent' : 'Show all'}</button>}>
-      <p className="card-lede">Every move needs approval from {approverText}. Proposals expire after {fmtDuration(v.config.proposalTtl)}, and the mandate is checked again when one executes.</p>
+      <p className="card-lede">Needs approval from {approverText}. Expires after {fmtDuration(v.config.proposalTtl)}.</p>
       {list.length === 0 ? (
         <Empty title="No proposals yet">{mySeat ? 'Use the curator panel to propose a new range.' : 'Curators propose new ranges here.'}</Empty>
       ) : (
@@ -323,7 +355,7 @@ function Proposals({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
 function MandateCard({ v, bondSym }: { v: VaultDetail; bondSym: string }) {
   return (
     <Card title="Mandate" action={<Tag kind="onchain">Enforced on-chain</Tag>}>
-      <p className="card-lede">Chosen by the vault owner at creation. No one, including the owner and the curators, can change these rules.</p>
+      <p className="card-lede">Set at creation. Nobody can change them.</p>
       <div className="mandate-grid">
         <div>
           <h3 className="mini-h">Every rebalance must</h3>
@@ -638,7 +670,7 @@ function ActionPanel({ v }: { v: VaultDetail }) {
         <div className="stack">
           <TokenInput label="Deposit up to" symbol={sym0} value={a0} onChange={setA0} balance={u && v.market.amount(0, u.bal[0])} onMax={() => u && setA0(String(v.market.amount(0, u.bal[0])))} />
           <TokenInput label="and up to" symbol={sym1} value={a1} onChange={setA1} balance={u && v.market.amount(1, u.bal[1])} onMax={() => u && setA1(String(v.market.amount(1, u.bal[1])))} />
-          <p className="fine">You receive shares in the vault’s current token mix. The vault takes the largest amount that fits both limits, so you may spend less of one token.</p>
+          <p className="fine">The vault takes what fits its current token mix.</p>
         </div>
       ) : (
         <div className="stack">

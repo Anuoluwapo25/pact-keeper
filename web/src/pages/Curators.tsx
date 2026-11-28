@@ -36,7 +36,7 @@ export default function Curators() {
     <>
       <PageHead
         title="Curators"
-        lede="Compare curators by what they have actually done on-chain. Names and descriptions are written by the curators themselves, and nothing here predicts returns."
+        lede="Judge curators by what they did on-chain, not what they say."
         action={<Link className="btn btn-secondary" to="/curator">Become a curator</Link>}
       />
 

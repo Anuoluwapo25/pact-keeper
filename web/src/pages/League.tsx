@@ -34,7 +34,7 @@ export default function League() {
     <>
       <PageHead
         title="Curator league"
-        lede="Every curated vault, ranked by what the chain recorded: time in range measured by the Pact hook, and fees earned measured by the vault. Nothing here is self-reported, and there is no made-up score."
+        lede="Ranked by what the chain recorded. Nothing self-reported."
       />
 
       {error && <div className="notice notice-error">Couldn’t load the league. {error}</div>}
@@ -143,7 +143,7 @@ export default function League() {
           <section className="section">
             <h2 className="section-h">Seats for sale <Tag kind="onchain">Harberger market</Tag></h2>
             <p className="card-lede">
-              In open-seat vaults the right to curate is always for sale at the holder’s own price, and the holder pays a daily tax on that price to the LPs. Think you can do better than the current curator? Buy the seat.
+              Think you can do better than the current curator? Buy the seat.
             </p>
             {seats.length === 0 ? (
               <p className="fine">No open-seat vaults yet. Create one by choosing “Open seat” in Autonomous mode.</p>

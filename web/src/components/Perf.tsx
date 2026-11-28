@@ -84,11 +84,10 @@ export function PerformanceCard({ v }: { v: VaultDetail }) {
         </dl>
       </div>
       <p className="fine perf-note">
-        Uptime is recorded by the Pact hook on every swap; fees by the vault itself. Nobody can edit these numbers, including the curator.
-        Fees are recorded when collected, which happens on every deposit, withdrawal and rebalance.{' '}
+        Recorded by the hook and the vault. Nobody can edit them.{' '}
         {account && (
           <button className="text-btn" disabled={busy} onClick={() => send('Update fee record', { address: v.address, abi: vaultAbi, functionName: 'collectFees' })}>
-            {step === 'Update fee record' ? 'Updating…' : 'Collect pending fees now'}
+            {step === 'Update fee record' ? 'Updating…' : 'Collect pending fees'}
           </button>
         )}
       </p>
@@ -127,7 +126,7 @@ export function SeatCard({ v }: { v: VaultDetail }) {
   return (
     <Card title="Curator seat" action={<Tag kind="onchain">Harberger market</Tag>} className="seat-card">
       <p className="card-lede">
-        The right to manage this vault is always for sale. The holder names their own price and pays {ratePct}% of it per day to the LPs. Anyone can buy the seat at that price, so a curator who stops performing gets replaced.
+        Always for sale at the holder’s price. The holder pays {ratePct}% of it per day to LPs.
       </p>
 
       <div className="seat-holder">

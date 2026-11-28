@@ -188,7 +188,7 @@ export default function CreateVault() {
     <>
       <PageHead
         title="Create a vault"
-        lede="Set the rules, choose who manages your liquidity and how much power they get. Everything you set here is enforced by the contracts. You’ll be the vault owner."
+        lede="Your rules, your curators, enforced by the hook."
       />
 
       <ol className="stepper" aria-label="Steps">

@@ -15,7 +15,7 @@ export default function CuratorHub() {
   if (!account) {
     return (
       <>
-        <PageHead title="Curator hub" lede="Register as a curator, manage your bonds, and see every proposal waiting on you." />
+        <PageHead title="Curator hub" lede="Register, bond, and act on what needs you." />
         <Empty title="Connect your wallet" action={<button className="btn btn-primary btn-sm" onClick={connect}>Connect wallet</button>}>
           Your curator profile and vaults are tied to your address.
         </Empty>
@@ -68,7 +68,7 @@ function Hub({ account }: { account: Address }) {
 
   return (
     <>
-      <PageHead title="Curator hub" lede="Your profile, your vaults and everything waiting on you." />
+      <PageHead title="Curator hub" lede="Everything waiting on you." />
       {!profile ? (
         <div className="card"><div className="sk sk-chart" /></div>
       ) : !p ? (
