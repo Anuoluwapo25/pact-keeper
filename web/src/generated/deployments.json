@@ -6,5 +6,13 @@
     "poolManager": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
     "router": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
     "startBlock": 1
+  },
+  "11155111": {
+    "registry": "0x5adb86384682c7db7b09cdfc2441b71471f7cc2f",
+    "factory": "0x84dd1b58d97b4253f1ef6345a25f9e19d6545c37",
+    "hook": "0x479691f8adcc816fcf64d28b1b23f8a305f58ac0",
+    "poolManager": "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543",
+    "router": "0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe",
+    "startBlock": 12224434
   }
 }

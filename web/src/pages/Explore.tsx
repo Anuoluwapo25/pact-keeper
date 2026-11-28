@@ -17,8 +17,27 @@ const FILTERS: { value: 'all' | Mode; label: string }[] = [
 export default function Explore() {
   const { data: vaults, error } = useLoad(listVaults, [], 15_000)
   const [filter, setFilter] = useState<'all' | Mode>('all')
+  const [query, setQuery] = useState('')
 
-  const shown = useMemo(() => (vaults ?? []).filter((v) => filter === 'all' || v.config.mode === filter), [vaults, filter])
+  const counts = useMemo(() => {
+    const c: Record<'all' | Mode, number> = { all: 0, 0: 0, 1: 0, 2: 0 }
+    for (const v of vaults ?? []) {
+      c.all++
+      c[v.config.mode]++
+    }
+    return c
+  }, [vaults])
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return (vaults ?? []).filter((v) => {
+      if (filter !== 'all' && v.config.mode !== filter) return false
+      if (!q) return true
+      const pair = `${v.market.base}/${v.market.quote}`.toLowerCase()
+      const curatorNames = v.curators.map((c) => (c.name ?? c.address).toLowerCase()).join(' ')
+      return v.name.toLowerCase().includes(q) || pair.includes(q) || curatorNames.includes(q)
+    })
+  }, [vaults, filter, query])
   const pools = useMemo(() => groupPools(vaults ?? []), [vaults])
   const curators = new Set((vaults ?? []).flatMap((v) => v.curators.filter((c) => c.active).map((c) => c.address.toLowerCase())))
   const quotes = new Set((vaults ?? []).map((v) => v.market.quote))
@@ -47,17 +66,26 @@ export default function Explore() {
         <div className="chips" role="tablist" aria-label="Filter by management mode">
           {FILTERS.map((f) => (
             <button key={String(f.value)} type="button" className={filter === f.value ? 'chip active' : 'chip'} onClick={() => setFilter(f.value)}>
-              {f.label}
+              <span>{f.label}</span>
+              {vaults && <span className="chip-count">{counts[f.value]}</span>}
             </button>
           ))}
         </div>
+        <input
+          type="search"
+          className="search"
+          placeholder="Search vaults, pairs, curators…"
+          aria-label="Search vaults"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
       </div>
 
       {!vaults ? (
         <div className="card"><div className="sk sk-chart" /></div>
       ) : shown.length === 0 ? (
         <Empty title="No vaults here yet" action={<Link className="btn btn-secondary btn-sm" to="/create">Create the first one</Link>}>
-          {filter === 'all' ? 'Anyone can create a vault with their own mandate and curators.' : `No ${MODE_NAME[filter as Mode]} vaults yet.`}
+          {query ? 'No vaults match your search.' : filter === 'all' ? 'Anyone can create a vault with their own mandate and curators.' : `No ${MODE_NAME[filter as Mode]} vaults yet.`}
         </Empty>
       ) : (
         <div className="table-card card">
@@ -70,6 +98,7 @@ export default function Explore() {
                 <th className="num-col">Value</th>
                 <th>Position</th>
                 <th>Deposits</th>
+                <th aria-hidden="true" />
               </tr>
             </thead>
             <tbody>
@@ -77,7 +106,7 @@ export default function Explore() {
                 <tr key={v.address} onClick={() => navigate(`/vaults/${v.address}`)} className="clickable">
                   <td>
                     <Link to={`/vaults/${v.address}`} className="vault-cell" onClick={(e) => e.stopPropagation()}>
-                      <PairIcon a={v.market.base} b={v.market.quote} size={28} />
+                      <PairIcon a={v.market.base} b={v.market.quote} size={32} />
                       <span>
                         <strong>{v.market.base} / {v.market.quote}</strong>
                         <span className="subtle">{v.name}</span>
@@ -88,9 +117,14 @@ export default function Explore() {
                     <ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} />
                   </td>
                   <td><CuratorStack v={v} /></td>
-                  <td className="num-col num">{fmtNum(v.tvl)} {v.market.quote}</td>
+                  <td className="num-col num"><strong>{fmtNum(v.tvl)}</strong> <span className="subtle">{v.market.quote}</span></td>
                   <td><Badge tone={v.inRange ? 'positive' : 'warning'}>{v.inRange ? 'In range' : 'Out of range'}</Badge></td>
                   <td>{v.depositsOpen ? <span className="subtle">Open</span> : <Badge tone="neutral">Closed</Badge>}</td>
+                  <td className="num-col">
+                    <span className="row-arrow" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </span>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -106,14 +140,21 @@ export default function Explore() {
             {pools.map((p) => (
               <div className="card pool-card" key={p.poolId}>
                 <div className="pool-card-head">
-                  <PairIcon a={p.market.base} b={p.market.quote} size={26} />
+                  <PairIcon a={p.market.base} b={p.market.quote} size={28} />
                   <strong>{p.market.base} / {p.market.quote}</strong>
-                  <span className="subtle">{(p.fee / 10000).toFixed(2)}%</span>
+                  <span className="pool-fee">{(p.fee / 10000).toFixed(2)}% fee</span>
                 </div>
-                <dl className="kv-list">
-                  <div className="kv"><dt>Price</dt><dd>{fmtPrice(p.market.price(p.tick))} {p.market.quote}</dd></div>
-                  <div className="kv"><dt>Vaults</dt><dd>{p.count} of 8</dd></div>
-                </dl>
+                <div className="pool-stats">
+                  <div className="pool-stat">
+                    <span>Pool price</span>
+                    <strong>{fmtPrice(p.market.price(p.tick))} {p.market.quote}</strong>
+                  </div>
+                  <div className="pool-stat">
+                    <span>Vault slots</span>
+                    <strong>{p.count} of 8</strong>
+                    <div className="pool-cap-bar" aria-hidden="true"><div style={{ width: `${(p.count / 8) * 100}%` }} /></div>
+                  </div>
+                </div>
               </div>
             ))}
           </div>
@@ -126,10 +167,12 @@ export default function Explore() {
 export function ModeLabel({ mode, threshold, curators }: { mode: Mode; threshold: number; curators: number }) {
   return (
     <span className="mode-label">
-      <span className={`mode-dot mode-${mode}`} aria-hidden="true" />
       <span>
-        <strong>{MODE_NAME[mode]}{mode === 2 ? ` · ${threshold} approval${threshold === 1 ? '' : 's'}` : ''}</strong>
-        <span className="subtle">{mode === 2 ? `${curators} curators approve each other` : MODE_SHORT[mode]}</span>
+        <span className={`mode-pill mode-pill-${mode}`}>
+          <span className={`mode-dot mode-${mode}`} aria-hidden="true" style={{ marginTop: 0, width: 7, height: 7, borderRadius: '50%' }} />
+          {MODE_NAME[mode]}{mode === 2 ? ` · ${threshold}-of-${curators}` : ''}
+        </span>
+        <span className="subtle" style={{ marginTop: 4 }}>{mode === 2 ? `${curators} curators approve each other` : MODE_SHORT[mode]}</span>
       </span>
     </span>
   )

@@ -2,6 +2,20 @@
 
 Last updated: 2026-11-27. Read this first if you are picking up the project (human or AI).
 
+## Current state at a glance
+
+- **Working now:**
+  - Smart contracts v2 (`src/`): `PactHook`, `PactVault`, `PactManager`, `CuratorRegistry`, `PactFactory`, `PactVaultDeployer`.
+  - Tests (`test/`): `forge test` passes **103 / 103** tests across 11 suites (verified 2026-11-27).
+  - Deploy & demo scripts (`script/DeployPact.s.sol`, `script/SlashDemo.s.sol`): tested on local Anvil (`31337`).
+  - Web app (`web/`): Landing page, vault list, vault page, curators, create-vault flow, curator hub. Tested locally against Anvil.
+  - Foundry keystore: `pact-deployer` (`0xb99CBf13D64fea55E9F6bfD9a1Bb6FDE7FCAf96b`) is already set up locally.
+- **Not done yet:**
+  - **Deploy v2 to Sepolia** (`broadcast/DeployPact.s.sol/` only has `31337`, no `11155111` yet).
+  - Clean `.env` (currently has pasted v1 output lines that break `source .env`).
+  - Sync & run the web app against Sepolia, then do a full MetaMask browser click-through.
+  - Host `web/` (e.g. Vercel) and record a demo video.
+
 ## What the project is
 
 A Uniswap v4 hook project for a hackathon. LPs delegate a concentrated-liquidity position to curators without giving up control:

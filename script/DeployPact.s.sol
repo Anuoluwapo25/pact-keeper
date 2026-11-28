@@ -48,7 +48,7 @@ interface IWETH {
 contract DeployPact is Script {
     address constant SEPOLIA_USDC = 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238;
     address constant SEPOLIA_WETH = 0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14;
-    address constant SEPOLIA_ROUTER = 0x2c872981cD2970BFb946baA2094A70A647e45Bf6;
+    address constant SEPOLIA_ROUTER = 0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe;
     int24 constant SPACING = 60;
     int24 constant HALF_RANGE = 300; // initial vault range: centre ± 300 ticks (about ±3%)
     uint256 constant BOND = 0.005 ether; // WETH per curator

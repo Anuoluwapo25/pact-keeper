@@ -32,7 +32,7 @@ writeFileSync(join(outDir, 'abis.ts'), abis)
 // Uniswap v4 PoolManager on chains where the script uses the official deployment instead of deploying one.
 const OFFICIAL_POOL_MANAGER = { 11155111: '0xE03A1074c86CFeDd5C142C4F04F1a1536e203543' }
 // The v1 demo swap router (PoolSwapTest) on Sepolia, reused by DeployPact via PACT_ROUTER.
-const KNOWN_ROUTER = { 11155111: '0x2c872981cD2970BFb946baA2094A70A647e45Bf6' }
+const KNOWN_ROUTER = { 11155111: '0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe' }
 
 const deployments = {}
 const bdir = join(root, 'broadcast', 'DeployPact.s.sol')
