@@ -90,6 +90,9 @@ export default function CreateVault() {
   const [threshold, setThreshold] = useState(1)
   const [ttlH, setTtlH] = useState(24)
   const [delayH, setDelayH] = useState(24)
+  const [seatOn, setSeatOn] = useState(true)
+  const [taxPct, setTaxPct] = useState(1)
+  const seatBps = mode === 0 && seatOn ? Math.round(taxPct * 100) : 0
   const toggle = (a: Address) =>
     setPicked((l) => (l.some((x) => sameAddr(x, a)) ? l.filter((x) => !sameAddr(x, a)) : mode === 0 ? [a] : l.length >= 5 ? l : [...l, a]))
 
@@ -111,6 +114,7 @@ export default function CreateVault() {
   ]
   const mgmtChecks = [
     { ok: mode !== 0 || picked.length === 1, text: 'Autonomous: exactly one curator' },
+    { ok: mode !== 0 || !seatOn || (taxPct > 0 && taxPct <= 10), text: 'Autonomous seat tax: above 0% and at most 10% per day' },
     { ok: mode !== 1 || picked.length >= 1, text: 'Approval: at least one curator' },
     { ok: mode !== 2 || picked.length >= 2, text: 'Collaborative: at least two curators' },
     { ok: mode !== 2 || (threshold >= 1 && threshold <= picked.length - 1), text: 'Approvals needed: between 1 and the number of other curators' },
@@ -164,6 +168,7 @@ export default function CreateVault() {
             slashBps: slashPct * 100,
             reporterBountyBps: bountyPct * 100,
             bondIsCurrency0: bond0,
+            seatTaxBpsPerDay: seatBps,
           },
           curators: picked,
           name,
@@ -298,6 +303,21 @@ export default function CreateVault() {
                     })}
                   </ul>
                 )}
+                {mode === 0 && (
+                  <div className={`seat-option ${seatOn ? 'on' : ''}`}>
+                    <label className="toggle">
+                      <input type="checkbox" checked={seatOn} onChange={(e) => setSeatOn(e.target.checked)} />
+                      <span className="toggle-track" aria-hidden="true"><span /></span>
+                      <span>
+                        <strong>Open seat (Harberger market)</strong>
+                        <span className="subtle">The curator names a price for the job and pays a daily tax on it to your LPs. Anyone can buy the seat at that price, so an underperforming curator gets replaced by the market. The seat starts at 20× the minimum bond.</span>
+                      </span>
+                    </label>
+                    {seatOn && (
+                      <NumField label="Seat tax" suffix="% of price per day" value={taxPct} step={0.1} onChange={setTaxPct} hint="Higher tax means more income for LPs and seats that change hands more easily" />
+                    )}
+                  </div>
+                )}
                 <div className="form-grid">
                   {mode === 2 && (
                     <NumField label="Approvals needed" suffix={`of ${Math.max(picked.length - 1, 0)} others`} value={threshold} onChange={setThreshold} hint="From curators other than the proposer" />
@@ -349,7 +369,7 @@ export default function CreateVault() {
                   <span>Price-move limit {(devBps / 100).toFixed(2)}% · out-of-range limit {fmtDuration(oorH * 3600)}</span>
                 </Review>
                 <Review title="Management">
-                  <span>{MODE_NAME[mode]}{mode === 2 ? `, ${threshold} approval${threshold === 1 ? '' : 's'} from other curators` : mode === 1 ? ', you approve every move' : ''}</span>
+                  <span>{MODE_NAME[mode]}{seatBps ? `, open seat with ${taxPct}% daily tax to LPs` : ''}{mode === 2 ? `, ${threshold} approval${threshold === 1 ? '' : 's'} from other curators` : mode === 1 ? ', you approve every move' : ''}</span>
                   <span className="avatar-stack">{picked.map((a) => <span key={a}><Avatar address={a} size={20} /></span>)} {picked.map((a) => curators?.find((c) => sameAddr(c.address, a))?.name ?? shortAddr(a)).join(', ')}</span>
                   <span className="subtle">Curator changes after {fmtDuration(delayH * 3600)}{mode !== 0 ? ` · proposals last ${fmtDuration(ttlH * 3600)}` : ''}</span>
                 </Review>
@@ -386,7 +406,7 @@ export default function CreateVault() {
               <div className="kv"><dt>Pool</dt><dd>{market ? `${market.base}/${market.quote} ${(fee / 10000).toFixed(2)}%` : '—'}</dd></div>
               <div className="kv"><dt>Range width</dt><dd>{minW}–{maxW} ticks</dd></div>
               <div className="kv"><dt>Out-of-range limit</dt><dd>{fmtDuration(oorH * 3600)}</dd></div>
-              <div className="kv"><dt>Mode</dt><dd>{MODE_NAME[mode]}</dd></div>
+              <div className="kv"><dt>Mode</dt><dd>{MODE_NAME[mode]}{seatBps ? ' · open seat' : ''}</dd></div>
               <div className="kv"><dt>Curators</dt><dd>{picked.length || '—'}</dd></div>
               <div className="kv"><dt>Min bond</dt><dd>{minBond || '0'} {bond0 ? sym0 : sym1}</dd></div>
             </dl>
@@ -398,7 +418,7 @@ export default function CreateVault() {
 }
 
 const MODE_COPY: Record<Mode, { sub: string; points: string[] }> = {
-  0: { sub: 'One curator decides', points: ['Fastest response to price moves', 'You rely on a single curator', 'Still bound by every rule you set'] },
+  0: { sub: 'One curator decides', points: ['Fastest response to price moves', 'Optional open seat: the market replaces a bad curator', 'Still bound by every rule you set'] },
   1: { sub: 'You approve each move', points: ['Nothing moves without your approval', 'Curators are never slashed for waiting on you', 'Needs you to respond in time'] },
   2: { sub: 'Curators check each other', points: ['A move needs approvals from other curators', 'No single curator can act alone', 'Only curators who did nothing get slashed'] },
 }

@@ -49,7 +49,8 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     enum Action {
         Deposit,
         Withdraw,
-        Rebalance
+        Rebalance,
+        CollectFees
     }
 
     // ------------------------------------------------------------------
@@ -71,6 +72,8 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     uint32 public immutable minRebalanceInterval;
     uint16 public immutable maxPriceDeviationBps;
     uint32 public immutable maxOutOfRangeDuration;
+    /// @notice When the vault was deployed. Used with `feesEarned0/1` to compute its fee yield.
+    uint64 public immutable createdAt;
 
     // ------------------------------------------------------------------
     // State
@@ -88,6 +91,10 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     uint256 public lastRebalance;
     /// @inheritdoc IPactVault
     uint64 public rebalanceCount;
+    /// @notice Every trading fee the position has ever earned, in token0 and token1. Only grows. Together with the
+    ///         hook's uptime it is the curator's objective performance record.
+    uint256 public feesEarned0;
+    uint256 public feesEarned1;
 
     // ------------------------------------------------------------------
     // Errors
@@ -151,6 +158,7 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         minRebalanceInterval = m.minRebalanceInterval;
         maxPriceDeviationBps = m.maxPriceDeviationBps;
         maxOutOfRangeDuration = m.maxOutOfRangeDuration;
+        createdAt = uint64(block.timestamp);
 
         _checkRangeShape(initialTickLower, initialTickUpper, m.poolKey.tickSpacing, m.minWidthTicks, m.maxWidthTicks);
         tickLower = initialTickLower;
@@ -223,6 +231,12 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         emit Rebalance(oldLower, oldUpper, newTickLower, newTickUpper, newLiquidity);
     }
 
+    /// @notice Collects the position's pending trading fees into the vault. Anyone can call it, so the vault's
+    ///         performance record (`feesEarned0/1`) can always be brought up to date.
+    function collectFees() external nonReentrant {
+        poolManager.unlock(abi.encode(Action.CollectFees, bytes("")));
+    }
+
     /// @notice Credits `amount` of a slashed curator bond to the LPs. The manager must have approved the transfer.
     /// @dev Pulled with transferFrom so the credited amount is exactly what arrived.
     function receiveSlash(uint256 amount, bool inCurrency0) external nonReentrant onlyManager {
@@ -243,6 +257,12 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         (Action action, bytes memory params) = abi.decode(data, (Action, bytes));
         if (action == Action.Deposit) return _deposit(params);
         if (action == Action.Withdraw) return _withdraw(params);
+        if (action == Action.CollectFees) {
+            (int256 n0, int256 n1) = _collectFees();
+            _settle(currency0, n0);
+            _settle(currency1, n1);
+            return "";
+        }
         return _rebalance(params);
     }
 
@@ -309,10 +329,10 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
 
     function _rebalance(bytes memory params) internal returns (bytes memory) {
         (int24 newLower, int24 newUpper) = abi.decode(params, (int24, int24));
-        int256 net0;
-        int256 net1;
+        // 0. Collect fees first, so they are recorded as fees and not mixed into the principal removed below.
+        (int256 net0, int256 net1) = _collectFees();
 
-        // 1. Remove everything from the old range. The delta includes accrued fees.
+        // 1. Remove everything from the old range.
         uint128 liquidity = _positionLiquidity();
         if (liquidity > 0) {
             BalanceDelta d = _modify(tickLower, tickUpper, -int256(uint256(liquidity)));
@@ -456,6 +476,8 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         if (net0 > 0 || net1 > 0) {
             idle0 += uint256(net0);
             idle1 += uint256(net1);
+            feesEarned0 += uint256(net0);
+            feesEarned1 += uint256(net1);
             emit FeesCollected(uint256(net0), uint256(net1));
         }
     }

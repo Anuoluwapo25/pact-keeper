@@ -224,4 +224,4 @@ export function CuratorProfilePage({ address }: { address: string }) {
   )
 }
 
-const ACT = { rebalanced: 'Rebalanced', proposed: 'Proposed', approved: 'Approved', cancelled: 'Cancelled', slashed: 'Slashed', bonded: 'Posted bond', added: 'Joined', removed: 'Removed' } as const
+const ACT = { rebalanced: 'Rebalanced', proposed: 'Proposed', approved: 'Approved', cancelled: 'Cancelled', slashed: 'Slashed', bonded: 'Posted bond', added: 'Joined', removed: 'Removed', seatBought: 'Bought seat', seatPriced: 'Set seat price', taxPaid: 'Paid seat tax' } as const

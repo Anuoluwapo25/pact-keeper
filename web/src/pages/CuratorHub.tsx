@@ -31,18 +31,31 @@ function Hub({ account }: { account: Address }) {
     async () => {
       const records = await listVaultRecords()
       const details = await Promise.all(records.map((r) => readVaultDetail(r.vault, account).catch(() => undefined)))
-      return details.filter((d): d is VaultDetail => !!d && d.curators.some((c) => sameAddr(c.address, account)))
+      return details.filter((d): d is VaultDetail => !!d)
     },
     [account],
     15_000,
   )
 
   const p = profile?.p
-  const tasks = (seats ?? []).flatMap((v) => {
+  const all = seats
+  const mine = (all ?? []).filter((d) => d.curators.some((c) => sameAddr(c.address, account)))
+  // Seats worth buying: free ones, or ones whose holder is underperforming on the hook's uptime record.
+  const opportunities = (all ?? []).filter(
+    (v) => v.seat && !sameAddr(v.seat.holder, account) && (v.seat.buyPrice === 0n || v.perf.uptime < 0.9),
+  )
+  const tasks = mine.flatMap((v) => {
     const me = v.curators.find((c) => sameAddr(c.address, account))!
     const out: { vault: VaultDetail; text: string; tone: 'warning' | 'negative' | 'neutral' }[] = []
     if (!me.active) return out
     if (me.suspended) out.push({ vault: v, text: 'You were slashed here and are suspended', tone: 'negative' })
+    if (v.seat && sameAddr(v.seat.holder, account) && !me.suspended) {
+      out.push({
+        vault: v,
+        text: `You hold this seat at ${fmtNum(bondAmount(v, v.seat.price))} ${bondSymbol(v)}; tax ${fmtNum(bondAmount(v, v.seat.taxPerDay))} ${bondSymbol(v)}/day from your bond. Uptime ${Math.round(v.perf.uptime * 100)}%.`,
+        tone: 'neutral',
+      })
+    }
     if (me.bond < v.config.minBond) out.push({ vault: v, text: `Post at least ${fmtNum(bondAmount(v, v.config.minBond - me.bond))} ${bondSymbol(v)} more bond. Deposits are closed until you do.`, tone: 'warning' })
     if (me.slashableIn > 0) out.push({ vault: v, text: `Out of range: propose or approve a fix within ${fmtDuration(me.slashableIn)} or you can be slashed`, tone: 'negative' })
     for (const pr of v.proposals) {
@@ -71,7 +84,7 @@ function Hub({ account }: { account: Address }) {
           <div className="layout">
             <div className="main-col">
               <Card title="Needs your attention">
-                {!seats ? (
+                {!all ? (
                   <div className="sk sk-line" />
                 ) : tasks.length === 0 ? (
                   <p className="fine">Nothing right now. Every vault you manage is bonded and nothing is waiting on you.</p>
@@ -88,15 +101,15 @@ function Hub({ account }: { account: Address }) {
                 )}
               </Card>
               <Card title="Your vaults">
-                {!seats ? (
+                {!all ? (
                   <div className="sk sk-line" />
-                ) : seats.length === 0 ? (
+                ) : mine.length === 0 ? (
                   <p className="fine">You’re not a curator of any vault yet. Vault owners choose curators when they create a vault, or add them later.</p>
                 ) : (
                   <table className="table">
                     <thead><tr><th>Vault</th><th>Mode</th><th>Your status</th><th className="num-col">Your bond</th></tr></thead>
                     <tbody>
-                      {seats.map((v) => {
+                      {mine.map((v) => {
                         const me = v.curators.find((c) => sameAddr(c.address, account))!
                         return (
                           <tr key={v.address}>
@@ -109,6 +122,23 @@ function Hub({ account }: { account: Address }) {
                       })}
                     </tbody>
                   </table>
+                )}
+              </Card>
+              <Card title="Seats you could take" action={<Link className="text-btn" to="/league">League</Link>}>
+                {!all ? (
+                  <div className="sk sk-line" />
+                ) : opportunities.length === 0 ? (
+                  <p className="fine">No free or underperforming seats right now. Every open-seat curator is above 90% uptime.</p>
+                ) : (
+                  <ul className="task-list">
+                    {opportunities.map((v) => (
+                      <li key={v.address}>
+                        <Badge tone={v.seat!.buyPrice === 0n ? 'positive' : 'warning'}>{v.seat!.buyPrice === 0n ? 'Free' : `Uptime ${Math.round(v.perf.uptime * 100)}%`}</Badge>
+                        <span>{v.name}: {v.seat!.buyPrice === 0n ? 'the holder was slashed or ran out of bond' : `seat for ${fmtNum(bondAmount(v, v.seat!.buyPrice))} ${bondSymbol(v)}`}</span>
+                        <Link className="btn btn-secondary btn-sm" to={`/vaults/${v.address}`}>View seat</Link>
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </Card>
             </div>

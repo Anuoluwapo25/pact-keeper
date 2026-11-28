@@ -7,6 +7,7 @@ import { shortAddr } from '../format'
 
 const NAV = [
   { to: '/app', label: 'Vaults', match: (p: string) => p === '/app' || p.startsWith('/vaults') },
+  { to: '/league', label: 'League', match: (p: string) => p === '/league' },
   { to: '/curators', label: 'Curators', match: (p: string) => p.startsWith('/curators') },
   { to: '/create', label: 'Create vault', match: (p: string) => p === '/create' },
   { to: '/curator', label: 'Curator hub', match: (p: string) => p === '/curator' },

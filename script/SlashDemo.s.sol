@@ -82,7 +82,8 @@ contract SlashDemo is Script {
                     minBond: 0.005 ether,
                     slashBps: 5000,
                     reporterBountyBps: 1000,
-                    bondIsCurrency0: wethIs0 // bond in WETH
+                    bondIsCurrency0: wethIs0, // bond in WETH
+                    seatTaxBpsPerDay: 0
                 }),
                 curators: curators,
                 name: "Pact Slash Demo",

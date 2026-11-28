@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { bondAmount, bondSymbol, listVaults, MODE_NAME, MODE_SHORT, type Mode, type VaultSummary } from '../lib/data'
 import type { Market } from '../lib/market'
+import { UptimeCell, fmtPct } from '../components/Perf'
 import { useLoad } from '../lib/app'
 import { Link, navigate } from '../lib/router'
 import { PageHead } from '../components/Shell'
@@ -81,7 +82,7 @@ export default function Explore() {
         />
       </div>
 
-      {!vaults ? (
+      {!vaults ? (error ? null :
         <div className="card"><div className="sk sk-chart" /></div>
       ) : shown.length === 0 ? (
         <Empty title="No vaults here yet" action={<Link className="btn btn-secondary btn-sm" to="/create">Create the first one</Link>}>
@@ -95,9 +96,10 @@ export default function Explore() {
                 <th>Vault</th>
                 <th>Management</th>
                 <th>Curators</th>
+                <th>Uptime</th>
+                <th className="num-col">Fee APR</th>
                 <th className="num-col">Value</th>
                 <th>Position</th>
-                <th>Deposits</th>
                 <th aria-hidden="true" />
               </tr>
             </thead>
@@ -114,12 +116,16 @@ export default function Explore() {
                     </Link>
                   </td>
                   <td>
-                    <ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} />
+                    <ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} seat={!!v.seat} />
                   </td>
                   <td><CuratorStack v={v} /></td>
+                  <td><UptimeCell v={v} /></td>
+                  <td className="num-col num">{fmtPct(v.perf.feeApr)}</td>
                   <td className="num-col num"><strong>{fmtNum(v.tvl)}</strong> <span className="subtle">{v.market.quote}</span></td>
-                  <td><Badge tone={v.inRange ? 'positive' : 'warning'}>{v.inRange ? 'In range' : 'Out of range'}</Badge></td>
-                  <td>{v.depositsOpen ? <span className="subtle">Open</span> : <Badge tone="neutral">Closed</Badge>}</td>
+                  <td>
+                    <Badge tone={v.inRange ? 'positive' : 'warning'}>{v.inRange ? 'In range' : 'Out of range'}</Badge>
+                    {!v.depositsOpen && <span className="subtle deposits-closed">Deposits closed</span>}
+                  </td>
                   <td className="num-col">
                     <span className="row-arrow" aria-hidden="true">
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -135,7 +141,7 @@ export default function Explore() {
       {pools.length > 0 && (
         <section className="section">
           <h2 className="section-h">Pact pools</h2>
-          <p className="card-lede">Uniswap v4 pools created with the Pact hook. Only registered vaults can provide liquidity in them, each in its own position. Swaps work like in any other pool.</p>
+          <p className="card-lede">Uniswap v4 pools created with the Pact hook. Anyone can provide liquidity or swap, like in any other pool. Pact vaults add curation on top: each holds its own position, bound by its mandate and measured by the hook.</p>
           <div className="pool-grid">
             {pools.map((p) => (
               <div className="card pool-card" key={p.poolId}>
@@ -164,15 +170,15 @@ export default function Explore() {
   )
 }
 
-export function ModeLabel({ mode, threshold, curators }: { mode: Mode; threshold: number; curators: number }) {
+export function ModeLabel({ mode, threshold, curators, seat }: { mode: Mode; threshold: number; curators: number; seat?: boolean }) {
   return (
     <span className="mode-label">
       <span>
         <span className={`mode-pill mode-pill-${mode}`}>
           <span className={`mode-dot mode-${mode}`} aria-hidden="true" style={{ marginTop: 0, width: 7, height: 7, borderRadius: '50%' }} />
-          {MODE_NAME[mode]}{mode === 2 ? ` · ${threshold}-of-${curators}` : ''}
+          {MODE_NAME[mode]}{seat ? ' · open seat' : ''}{mode === 2 ? ` · ${threshold}-of-${curators}` : ''}
         </span>
-        <span className="subtle" style={{ marginTop: 4 }}>{mode === 2 ? `${curators} curators approve each other` : MODE_SHORT[mode]}</span>
+        <span className="subtle" style={{ marginTop: 4 }}>{seat ? 'Anyone can buy the job' : mode === 2 ? `${curators} curators approve each other` : MODE_SHORT[mode]}</span>
       </span>
     </span>
   )

@@ -3,7 +3,8 @@ import { bondAmount, bondSymbol, listCurators, listVaults, type CuratorProfile, 
 import { DEPLOYMENT, GITHUB, NETWORK_NAME, IS_LOCAL } from './lib/config'
 import { Link } from './lib/router'
 import { AddrLink } from './components/Shell'
-import { Avatar, Icon, Logo } from './ui'
+import { Icon, Logo } from './ui'
+import { UptimeRing } from './components/Perf'
 import { fmtNum } from './format'
 
 export default function Landing() {
@@ -19,7 +20,10 @@ export default function Landing() {
   const tvl = (vaults ?? []).reduce((s, v) => s + v.tvl, 0)
   const bonded = (vaults ?? []).reduce((s, v) => s + v.curators.filter((c) => c.active).reduce((t, c) => t + bondAmount(v, c.bond), 0), 0)
   const bondSyms = new Set((vaults ?? []).map(bondSymbol))
-  const modes = [0, 1, 2].map((m) => (vaults ?? []).filter((v) => v.config.mode === m).length)
+  const withTime = (vaults ?? []).filter((v) => v.perf.totalSeconds > 0)
+  const avgUptime = withTime.length ? withTime.reduce((s, v) => s + v.perf.uptime, 0) / withTime.length : 0
+  const taxPaid = (vaults ?? []).reduce((s, v) => s + (v.seat ? bondAmount(v, v.seat.totalTaxPaid) : 0), 0)
+  const top = [...(vaults ?? [])].sort((a, b) => b.perf.uptime - a.perf.uptime).slice(0, 3)
 
   return (
     <div className="lp">
@@ -31,8 +35,8 @@ export default function Landing() {
           </Link>
           <nav className="nav-links" aria-label="Sections">
             <a href="#how">How it works</a>
+            <a href="#league">League</a>
             <a href="#modes">Modes</a>
-            <a href="#accountability">Accountability</a>
             <a href="#guarantees">Guarantees</a>
           </nav>
           <div className="nav-right">
@@ -47,19 +51,19 @@ export default function Landing() {
         <div className="lp-hero-bg" aria-hidden="true" />
         <section className="container lp-hero">
           <div className="lp-hero-copy">
-            <span className="eyebrow"><span className="network-dot" />Uniswap v4 hook · Live on {NETWORK_NAME}</span>
-            <h1>Delegate your liquidity. <span className="accent-text">Don’t surrender it.</span></h1>
+            <span className="eyebrow"><span className="network-dot" />Uniswap v4 hook · Curated liquidity · Live on {NETWORK_NAME}</span>
+            <h1>Curated liquidity, <span className="accent-text">without blind trust.</span></h1>
             <p className="lp-sub">
-              Pact lets you hand a Uniswap v4 position to professional curators and still keep the rules, the veto and the exit. Every limit is enforced on-chain, and curators put up a bond they lose if they neglect your position.
+              Pact makes every curator prove their performance on-chain and puts their job up for sale. The best curator keeps the seat, a negligent one loses their bond, and LPs keep the rules, the exit and the income from every failure.
             </p>
             <div className="hero-ctas">
               <Link className="btn btn-primary btn-lg" to="/app">Launch app <Icon name="arrow" size={18} /></Link>
               <Link className="btn btn-secondary btn-lg" to="/create">Create a vault</Link>
             </div>
             <ul className="lp-hero-points">
+              <li><Tick />Performance measured by the hook</li>
+              <li><Tick />Any curator can be bought out</li>
               <li><Tick />Withdraw any time</li>
-              <li><Tick />Rules no one can change</li>
-              <li><Tick />Curators can’t touch your funds</li>
             </ul>
           </div>
           <HeroDiagram />
@@ -73,10 +77,10 @@ export default function Landing() {
               <span>Live from the contracts on {NETWORK_NAME}</span>
             </div>
             <div className="lp-live-grid">
-              <LiveStat label="Vaults" value={vaults ? String(vaults.length) : '—'} sub={vaults ? `${modes[0]} autonomous · ${modes[1]} approval · ${modes[2]} collaborative` : 'Loading'} />
-              <LiveStat label="Registered curators" value={curators ? String(curators.length) : '—'} sub="Each with an on-chain record" />
+              <LiveStat label="Curated vaults" value={vaults ? String(vaults.length) : '—'} sub={curators ? `${curators.length} registered curators` : 'Loading'} />
+              <LiveStat label="Average uptime" value={vaults ? `${Math.round(avgUptime * 100)}%` : '—'} sub="Time in range, measured by the hook" />
               <LiveStat label="Value in vaults" value={vaults ? (quotes.size === 1 ? `${fmtNum(tvl)} ${[...quotes][0]}` : quotes.size ? 'Multiple pairs' : '0') : '—'} sub="At current pool prices" />
-              <LiveStat label="Bonds at stake" value={vaults ? (bondSyms.size === 1 ? `${fmtNum(bonded)} ${[...bondSyms][0]}` : bondSyms.size ? 'Multiple tokens' : '0') : '—'} sub="Slashable for negligence" />
+              <LiveStat label="Bonds at stake" value={vaults ? (bondSyms.size === 1 ? `${fmtNum(bonded)} ${[...bondSyms][0]}` : bondSyms.size ? 'Multiple tokens' : '0') : '—'} sub={taxPaid > 0 ? `${fmtNum(taxPaid)} ${[...bondSyms][0] ?? ''} seat tax paid to LPs` : 'Slashable for negligence'} />
             </div>
           </div>
         </section>
@@ -85,20 +89,24 @@ export default function Landing() {
         <section className="container lp-section">
           <div className="lp-head">
             <span className="lp-kicker">The problem</span>
-            <h2>Concentrated liquidity forces a bad choice</h2>
+            <h2>Curated liquidity runs on trust</h2>
+            <p className="lp-lede">Concentrated liquidity needs active management, so LPs hand their positions to curators. Today that relationship has three blind spots.</p>
           </div>
           <div className="lp-compare">
             <div className="lp-compare-col">
-              <h3>Manage it yourself</h3>
-              <p>Pick ranges, watch the price, rebalance in time, understand impermanent loss. Most LPs don’t have the time or the expertise, and an out-of-range position earns nothing.</p>
+              <span className="feature-icon"><Icon name="eye" /></span>
+              <h3>You can’t verify them</h3>
+              <p>Managers publish their own dashboards. There is no neutral, on-chain record of how well a curator actually kept a position working.</p>
             </div>
             <div className="lp-compare-col">
-              <h3>Hand it to a manager</h3>
-              <p>Today that means trusting one party with broad control. They can change strategy, stop paying attention or take risks you never agreed to, and you find out afterwards.</p>
+              <span className="feature-icon"><Icon name="lock" /></span>
+              <h3>You can’t replace them</h3>
+              <p>Once a manager holds the mandate, switching is slow and political. A curator who stops paying attention keeps the job.</p>
             </div>
-            <div className="lp-compare-col pact">
-              <h3><Logo /> Delegate with Pact</h3>
-              <p>Choose curators by their on-chain record, give them exactly as much authority as you want, and decide which moves need someone else to agree. The contracts enforce all of it.</p>
+            <div className="lp-compare-col">
+              <span className="feature-icon"><Icon name="exit" /></span>
+              <h3>Their failures cost you</h3>
+              <p>A neglected position earns nothing while it sits out of range. The curator loses nothing; the LPs absorb it all.</p>
             </div>
           </div>
         </section>
@@ -106,41 +114,75 @@ export default function Landing() {
         {/* ------------------------------------------------ how */}
         <section className="container lp-section" id="how">
           <div className="lp-head">
-            <span className="lp-kicker">How it works</span>
-            <h2>Three decisions, all yours</h2>
-            <p className="lp-lede">You create a vault (or join one whose terms you like). Three choices define it, and none of them can be changed behind your back.</p>
+            <span className="lp-kicker">How Pact fixes it</span>
+            <h2>Proof, a market, and a penalty</h2>
+            <p className="lp-lede">Three mechanisms, all enforced by a Uniswap v4 hook and four small contracts. No oracle, no committee, no reputation score.</p>
           </div>
           <div className="lp-pillars">
-            <Pillar n="01" icon="users" title="Who manages it" body="Browse curators by what they have actually done: rebalances, proposals, approvals, slashes and bond at stake. Their names and descriptions are labelled as self-reported.">
-              <div className="pillar-visual curators-visual">
-                {(curators ?? []).slice(0, 3).map((c) => (
-                  <div key={c.address} className="mini-curator">
-                    <Avatar address={c.address} size={26} />
-                    <span><strong>{c.name}</strong><em>{c.stats.rebalances} rebalances · {c.stats.slashes ? `slashed ${c.stats.slashes}×` : 'never slashed'}</em></span>
-                  </div>
-                ))}
-                {!curators?.length && <div className="mini-curator muted"><span><strong>Curator directory</strong><em>On-chain record per curator</em></span></div>}
+            <Pillar n="01" icon="eye" title="Proof of performance" body="The Pact hook records every vault’s time in range on every swap, and each vault records every fee it earns. A curator’s track record is written by the chain, not by the curator.">
+              <div className="pillar-visual proof-visual">
+                {top.length ? (
+                  top.map((v) => (
+                    <div key={v.address} className="mini-curator">
+                      <UptimeRing value={v.perf.uptime} size={34} label={false} />
+                      <span><strong>{v.curators.find((c) => c.active)?.name ?? v.name}</strong><em>{Math.round(v.perf.uptime * 100)}% uptime · {fmtNum(v.perf.feesValue)} {v.market.quote} fees</em></span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="mini-curator muted"><span><strong>Uptime and fees per vault</strong><em>Measured on-chain</em></span></div>
+                )}
               </div>
             </Pillar>
-            <Pillar n="02" icon="sliders" title="What they can do" body="Set the mandate: how narrow or wide the range can be, how often it can move, how far the price may move within a block, and how long the position may sit out of range.">
+            <Pillar n="02" icon="bolt" title="Seats for sale" body="In open-seat vaults the right to curate is always for sale at the holder’s own price, and the holder pays a daily tax on that price to the LPs. A better curator can buy the job at any moment.">
               <div className="pillar-visual">
-                <div className="rule-chips">
-                  <span>Width 240–1200 ticks</span>
-                  <span>Rebalance ≤ every 4h</span>
-                  <span>Max 1% price move in a block</span>
-                  <span>Out of range ≤ 24h</span>
+                <div className="mini-seat">
+                  <span className="subtle">Curator seat</span>
+                  <strong>0.10 WETH</strong>
+                  <span className="mini-seat-tax">1% / day → LPs</span>
+                  <span className="btn btn-primary btn-sm mini-seat-btn">Buy seat</span>
                 </div>
               </div>
             </Pillar>
-            <Pillar n="03" icon="vote" title="Who must agree" body="Let one curator act alone, approve every move yourself, or require several curators to approve each other’s proposals. However many people approve a move, it still has to follow your rules.">
+            <Pillar n="03" icon="shield" title="Neglect is slashed" body="Every curator posts a bond. If the position stays out of range past the vault’s limit, anyone can slash the curators who did nothing about it. The reporter earns a bounty, the LPs get the rest, and the seat becomes free.">
               <div className="pillar-visual">
-                <div className="mode-switch">
-                  <span>Autonomous</span>
-                  <span className="on">Approval</span>
-                  <span>Collaborative</span>
+                <div className="mini-slash">
+                  <span className="mini-slash-row"><span>Out of range</span><strong>26h / 24h</strong></span>
+                  <span className="mini-slash-bar"><span /></span>
+                  <span className="mini-slash-row"><span>Bond slashed</span><strong className="neg">−50%</strong></span>
                 </div>
               </div>
             </Pillar>
+          </div>
+        </section>
+
+        {/* ------------------------------------------------ league preview */}
+        <section className="container lp-section" id="league">
+          <div className="lp-split">
+            <div className="lp-head">
+              <span className="lp-kicker">Curator league</span>
+              <h2>Capital can follow results anyone can check</h2>
+              <p className="lp-lede">
+                Every vault is ranked by the numbers the chain recorded: uptime, fees earned, value managed. LPs pick the curator with the best record; curators with a better strategy buy the seats of those who fall behind.
+              </p>
+              <Link className="btn btn-secondary" to="/league">Open the league <Icon name="arrow" size={16} /></Link>
+            </div>
+            <div className="league-preview">
+              {top.length === 0 ? (
+                <p className="fine">The league fills in as vaults trade.</p>
+              ) : (
+                top.map((v, i) => (
+                  <Link key={v.address} to={`/vaults/${v.address}`} className="league-row">
+                    <span className="league-rank">#{i + 1}</span>
+                    <UptimeRing value={v.perf.uptime} size={44} />
+                    <span className="league-main">
+                      <strong>{v.name}</strong>
+                      <span className="subtle">{v.curators.find((c) => c.active)?.name ?? 'No curator'} · {fmtNum(v.perf.feesValue)} {v.market.quote} fees</span>
+                    </span>
+                    {v.seat && <span className="league-seat">Seat {v.seat.buyPrice === 0n ? 'free' : `${fmtNum(bondAmount(v, v.seat.buyPrice))} ${bondSymbol(v)}`}</span>}
+                  </Link>
+                ))
+              )}
+            </div>
           </div>
         </section>
 
@@ -204,7 +246,7 @@ export default function Landing() {
             <Guarantee icon="exit" title="You can always leave" body="Withdrawals never depend on curators, bonds, approvals or the owner. Not even a suspended vault can stop you." />
             <Guarantee icon="shield" title="Curators can’t take funds" body="Curators can only move the range. No function sends LP assets to a curator, and they can only ever withdraw their own bond." />
             <Guarantee icon="lock" title="Rules can’t change" body="The mandate is written into the vault when it is created. There is no admin and no setter." />
-            <Guarantee icon="pool" title="Only vaults touch the pool" body="The Pact hook rejects every add or remove of liquidity except by a registered vault, in its own approved range." />
+            <Guarantee icon="pool" title="Open pools, protected vaults" body="Anyone can provide liquidity or swap in a Pact pool. Each vault holds its own position that nobody else can touch, and may only add liquidity in its mandate-approved range." />
             <Guarantee icon="clock" title="No replays, no stale moves" body="Proposals expire, can execute only once, and are cancelled automatically when the vault rebalances." />
             <Guarantee icon="layers" title="Vaults are isolated" body="Several vaults can share a pool. Each has its own position, its own out-of-range clock and its own bonds." />
           </div>
@@ -220,9 +262,9 @@ export default function Landing() {
               <a className="text-btn" href={GITHUB} target="_blank" rel="noreferrer">Read the code on GitHub</a>
             </div>
             <div className="lp-arch">
-              <ArchRow name="PactHook" role="beforeAdd/RemoveLiquidity: only registered vaults, only their range. beforeSwap: records the start-of-block price. afterSwap: runs each vault’s out-of-range clock." />
+              <ArchRow name="PactHook" role="beforeAddLiquidity: keeps each vault in its mandate range (other LPs are free). beforeSwap: records the start-of-block price. afterSwap: runs each vault’s out-of-range clock and uptime record, up to 8 vaults per pool, with no external calls." />
               <ArchRow name="PactVault" role="Holds the position and LP shares, and checks every mandate rule when a rebalance executes." />
-              <ArchRow name="PactManager" role="Who may act: management mode, curators, bonds, proposals, approvals, slashing." />
+              <ArchRow name="PactManager" role="Who may act: management mode, curators, bonds, proposals, approvals, slashing, and the Harberger seat market." />
               <ArchRow name="CuratorRegistry" role="Self-reported profiles, plus an on-chain record only vault managers can write." />
               <ArchRow name="PactFactory" role="Anyone can create a vault with their own terms in one transaction." />
               {DEPLOYMENT && (
@@ -258,7 +300,8 @@ export default function Landing() {
             <Faq q="What if my curator disappears?">The out-of-range clock keeps running. Once it passes your limit, anyone can slash the inactive curator, and the slashed bond goes to LPs. The vault owner can then replace the curator, and you can withdraw at any time.</Faq>
             <Faq q="Can the vault owner hurt other LPs?">The owner can change the curators, but only after the notice period they chose when creating the vault, so LPs see the change coming and can leave first. The owner can never change the rules or move anyone’s funds.</Faq>
             <Faq q="Does Pact guarantee returns?">No. Curator records show what curators did, not what they will earn. Providing liquidity can lose money compared with holding the tokens. Slashing covers neglect, not market moves.</Faq>
-            <Faq q="Why can’t I just add liquidity to a Pact pool?">Only vaults can add liquidity to Pact pools. That keeps the out-of-range accounting exact and stops anyone from interfering with vault positions. Swapping works normally.</Faq>
+            <Faq q="Can I provide liquidity to a Pact pool without a vault?">Yes. Pact pools are open like any Uniswap v4 pool. Vaults just add curation on top, and nobody else can touch a vault’s position.</Faq>
+            <Faq q="What is a Harberger seat?">The curator names a price for the right to manage the vault and pays a small daily tax on it to the LPs. Anyone can buy the seat at that price. Pricing it too low invites a buyout; too high costs tax. Either way the LPs earn, and the job goes to whoever values it most.</Faq>
             <Faq q="What does “self-reported” mean?">Curator names and strategy descriptions are written by the curators and nobody checks them. Everything labelled on-chain was recorded by the contracts as a side effect of a real action.</Faq>
           </div>
         </section>
@@ -380,43 +423,35 @@ function Faq({ q, children }: { q: string; children: ReactNode }) {
 }
 
 /** The delegation stack: you set rules, curators act within them, the hook enforces them in the pool. */
+/** Illustration of the three mechanisms: measured performance, a seat for sale, and slashing. */
 function HeroDiagram() {
   return (
-    <div className="hero-diagram" aria-label="You set the rules, curators act within them, and the Uniswap v4 hook enforces them.">
-      <div className="hd-layer hd-you">
-        <div className="hd-label"><span className="hd-num">1</span>You set the rules</div>
-        <div className="rule-chips">
-          <span>Width 240–1200</span>
-          <span>Cooldown 4h</span>
-          <span>Out of range ≤ 24h</span>
-          <span>Min bond 10</span>
+    <div className="hero-diagram" aria-label="The hook measures each curator, the curator seat is for sale, and neglect is slashed.">
+      <div className="hd-layer">
+        <div className="hd-label"><span className="hd-num">1</span>The hook measures every curator</div>
+        <div className="hd-row">
+          <UptimeRing value={0.98} size={46} />
+          <span className="hd-row-main"><strong>Pact Labs</strong><em>WETH/USDC · 68 USDC fees · 108% APR</em></span>
+          <span className="tag tag-onchain">On-chain</span>
         </div>
       </div>
       <div className="hd-connector" aria-hidden="true" />
-      <div className="hd-layer hd-curators">
-        <div className="hd-label"><span className="hd-num">2</span>Curators act within them</div>
-        <div className="hd-proposal">
-          <div className="hd-proposal-top">
-            <span className="mono subtle">Proposal #12</span>
-            <strong>0.976 – 1.024</strong>
-            <span className="badge badge-warning"><span className="badge-dot" />1 of 2 approvals</span>
-          </div>
-          <div className="hd-approvals">
-            <span className="hd-approver on"><span className="hd-av a" />Range Desk <em>proposed</em></span>
-            <span className="hd-approver on"><span className="hd-av b" />Delta Works <em>approved</em></span>
-            <span className="hd-approver"><span className="hd-av c" />Pact Labs <em>reviewing</em></span>
-          </div>
+      <div className="hd-layer">
+        <div className="hd-label"><span className="hd-num">2</span>The job is always for sale</div>
+        <div className="hd-row">
+          <span className="hd-av a" style={{ width: 30, height: 30 }} />
+          <span className="hd-row-main"><strong>Seat price 0.10 WETH</strong><em>Holder pays 1% a day to LPs</em></span>
+          <span className="hd-buy">Buy seat</span>
         </div>
       </div>
       <div className="hd-connector" aria-hidden="true" />
-      <div className="hd-layer hd-hook">
-        <div className="hd-label"><span className="hd-num">3</span>The hook enforces them</div>
-        <ul className="checks hd-checks">
-          <li className="ok"><Tick />Range within mandate</li>
-          <li className="ok"><Tick />Contains current price</li>
-          <li className="ok"><Tick />Price stable this block</li>
-        </ul>
-        <span className="hd-pool">Uniswap v4 pool</span>
+      <div className="hd-layer">
+        <div className="hd-label"><span className="hd-num">3</span>Neglect is slashed</div>
+        <div className="hd-row">
+          <UptimeRing value={0.11} size={46} />
+          <span className="hd-row-main"><strong>Range Desk</strong><em>Out of range 26h · limit 24h</em></span>
+          <span className="badge badge-negative"><span className="badge-dot" />Slashed · seat free</span>
+        </div>
       </div>
       <span className="hd-caption">Illustration</span>
     </div>

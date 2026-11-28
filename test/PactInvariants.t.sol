@@ -32,7 +32,7 @@ contract Handler is Test {
     address[2] lps;
 
     bool public withdrawFailed;
-    uint256 public foreignLiquidityAdds; // successful non-vault liquidity changes
+    uint256 public vaultPositionTouched; // outside actions that changed the vault's position
     uint256 public rebalancesWhileSuspended;
     uint256 public curatorBondIn;
     uint256 public curatorBondOut;
@@ -137,10 +137,13 @@ contract Handler is Test {
     }
 
     /// @dev Attacker tries to add or remove liquidity directly. Must always fail.
-    function attackerModifyLiquidity(int256 delta) external {
-        try lpRouter.modifyLiquidity(key, ModifyLiquidityParams(-600, 600, bound(delta, -1e18, 1e18), 0), "") {
-            foreignLiquidityAdds++;
-        } catch {}
+    /// @dev An outside LP adds or removes liquidity, including at the vault's own range. Pact pools are open, but
+    ///      this must never change the vault's position.
+    function attackerModifyLiquidity(int256 delta, bool atVaultRange) external {
+        (int24 lo, int24 hi) = atVaultRange ? vault.activeRange() : (int24(-600), int24(600));
+        uint128 before = vault.positionLiquidity();
+        try lpRouter.modifyLiquidity(key, ModifyLiquidityParams(lo, hi, bound(delta, -1e18, 1e18), 0), "") {} catch {}
+        if (vault.positionLiquidity() != before) vaultPositionTouched++;
     }
 
     function passTime(uint256 secs) external {
@@ -185,8 +188,8 @@ contract PactInvariantsTest is PactBase {
 
     /// forge-config: default.invariant.runs = 64
     /// forge-config: default.invariant.depth = 40
-    function invariant_onlyVaultChangesLiquidity() public view {
-        assertEq(handler.foreignLiquidityAdds(), 0);
+    function invariant_outsideLPsCantTouchVaultPosition() public view {
+        assertEq(handler.vaultPositionTouched(), 0);
     }
 
     /// forge-config: default.invariant.runs = 64

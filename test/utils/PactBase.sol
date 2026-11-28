@@ -103,7 +103,8 @@ abstract contract PactBase is Test, Deployers {
             minBond: MIN_BOND,
             slashBps: SLASH_BPS,
             reporterBountyBps: BOUNTY_BPS,
-            bondIsCurrency0: true
+            bondIsCurrency0: true,
+            seatTaxBpsPerDay: 0
         });
     }
 

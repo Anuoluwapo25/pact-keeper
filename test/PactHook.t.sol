@@ -149,22 +149,48 @@ contract PactHookTest is Test, Deployers {
         hook.registerVault(key, address(v));
     }
 
-    function test_nonVaultAddLiquidity_reverts() public {
+    /// @notice Pact pools are open: any LP can add and remove liquidity, with or without vaults in the pool.
+    function test_openPool_anyoneCanProvideLiquidity() public {
         MockVault v = new MockVault(id, -600, 600);
         vm.prank(registrar);
         hook.registerVault(key, address(v));
-        vm.expectRevert(_wrapped(IHooks.beforeAddLiquidity.selector, PactHook.NotVault.selector));
-        modifyLiquidityRouter.modifyLiquidity(key, ModifyLiquidityParams(-600, 600, 1e18, 0), ZERO_BYTES);
+        modifyLiquidityRouter.modifyLiquidity(key, ModifyLiquidityParams(-1200, 1200, 1e18, 0), ZERO_BYTES);
+        (uint128 liq,,) = manager.getPositionInfo(id, address(modifyLiquidityRouter), -1200, 1200, bytes32(0));
+        assertEq(liq, 1e18);
+        modifyLiquidityRouter.modifyLiquidity(key, ModifyLiquidityParams(-1200, 1200, -1e18, 0), ZERO_BYTES);
+        (liq,,) = manager.getPositionInfo(id, address(modifyLiquidityRouter), -1200, 1200, bytes32(0));
+        assertEq(liq, 0);
     }
 
-    function test_addLiquidity_revertsWhenNoVaultRegistered() public {
-        vm.expectRevert(_wrapped(IHooks.beforeAddLiquidity.selector, PactHook.NotVault.selector));
-        modifyLiquidityRouter.modifyLiquidity(key, ModifyLiquidityParams(-600, 600, 1e18, 0), ZERO_BYTES);
+    function test_uptime_countsOnlyTimeInRange() public {
+        vm.warp(1000);
+        MockVault v = new MockVault(id, -120, 120);
+        vm.prank(registrar);
+        hook.registerVault(key, address(v));
+
+        vm.warp(1600); // 600s in range
+        _moveTo(-600);
+        vm.warp(2000); // 400s out of range
+        _moveTo(0);
+        vm.warp(2100); // 100s in range again
+        (uint256 inRange, uint256 total) = hook.uptime(address(v));
+        assertEq(total, 1100);
+        assertEq(inRange, 700);
     }
 
-    function test_nonVaultRemoveLiquidity_reverts() public {
-        vm.expectRevert(_wrapped(IHooks.beforeRemoveLiquidity.selector, PactHook.NotVault.selector));
-        modifyLiquidityRouter.modifyLiquidity(key, ModifyLiquidityParams(-600, 600, -1e18, 0), ZERO_BYTES);
+    function test_uptime_rangeChangeEndsOutOfRangePeriod() public {
+        vm.warp(1000);
+        MockVault v = new MockVault(id, -120, 120);
+        vm.prank(registrar);
+        hook.registerVault(key, address(v));
+        _moveTo(-600); // out at 1000
+        vm.warp(1300);
+        vm.prank(address(v));
+        hook.onRangeChanged(-900, -300); // back in at 1300
+        vm.warp(1500);
+        (uint256 inRange, uint256 total) = hook.uptime(address(v));
+        assertEq(total, 500);
+        assertEq(inRange, 200);
     }
 
     function test_callbacks_onlyPoolManager() public {

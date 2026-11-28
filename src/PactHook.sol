@@ -15,10 +15,11 @@ import {IPactVault} from "./interfaces/IPactVault.sol";
 import {IPactHook} from "./interfaces/IPactHook.sol";
 
 /// @title PactHook
-/// @notice Uniswap v4 hook for PactLiquidity. For every pool that uses it, it (1) lets only registered Pact vaults
-///         change liquidity, and only in each vault's active, mandate-compliant range, (2) records the pool price at
-///         the start of each block, and (3) tracks, per vault, how long its position has been out of range so
-///         negligent curators can be slashed.
+/// @notice Uniswap v4 hook for PactLiquidity. Pact pools are open to every LP; the hook adds curation on top for
+///         the Pact vaults in them. It (1) keeps each vault's liquidity in its active, mandate-compliant range,
+///         (2) records the pool price at the start of each block, (3) runs a per-vault out-of-range clock so negligent
+///         curators can be slashed, and (4) measures each vault's uptime (time in range), an objective performance
+///         record no curator can fake.
 /// @dev Several vaults can share a pool (each holds its own v4 position, keyed by the vault's address), up to
 ///      MAX_VAULTS_PER_POOL so the work done in afterSwap stays bounded. Each vault's range and clock are kept here
 ///      in one storage slot, so afterSwap makes no external calls. Every IHooks entry point is restricted to the
@@ -43,8 +44,18 @@ contract PactHook is BaseHook, IPactHook {
         uint64 outOfRangeSince; // 0 while in range
     }
 
+    /// @notice Performance record per vault, measured by the hook. Written only when a vault enters or leaves its
+    ///         range (not on every swap), so it adds no storage writes to swaps that don't change a vault's status.
+    struct VaultStats {
+        uint64 registeredAt;
+        uint64 inRangeSeconds; // closed in-range periods
+        uint64 inRangeSince; // start of the current in-range period (meaningful while outOfRangeSince == 0)
+    }
+
     /// @notice Tracked state per registered vault.
     mapping(address => VaultState) public vaultState;
+    /// @notice Hook-measured performance per vault. Read it through `uptime`.
+    mapping(address => VaultStats) public vaultStats;
     /// @notice The pool each registered vault belongs to.
     mapping(address => PoolId) public poolOfVault;
     /// @dev Registered vaults per pool.
@@ -120,6 +131,7 @@ contract PactHook is BaseHook, IPactHook {
         (int24 lower, int24 upper) = IPactVault(vault).activeRange();
         (int24 minWidth, int24 maxWidth) = IPactVault(vault).widthLimits();
         vaultState[vault] = VaultState(true, lower, upper, minWidth, maxWidth, 0);
+        vaultStats[vault] = VaultStats(uint64(block.timestamp), 0, uint64(block.timestamp));
         poolOfVault[vault] = id;
         _vaults[id].push(vault);
         emit VaultRegistered(id, vault);
@@ -144,6 +156,7 @@ contract PactHook is BaseHook, IPactHook {
             }
         }
         delete vaultState[vault];
+        delete vaultStats[vault];
         poolOfVault[vault] = PoolId.wrap(bytes32(0));
         emit VaultUnregistered(id, vault);
     }
@@ -164,6 +177,7 @@ contract PactHook is BaseHook, IPactHook {
         int24 tick = _currentTick(id);
         if (v.outOfRangeSince != 0) {
             v.outOfRangeSince = 0;
+            vaultStats[msg.sender].inRangeSince = uint64(block.timestamp);
             emit OutOfRangeEnded(id, msg.sender, block.timestamp, tick);
         }
         _updateRangeStatus(id, msg.sender, tick);
@@ -186,6 +200,16 @@ contract PactHook is BaseHook, IPactHook {
         return vaultState[vault].outOfRangeSince;
     }
 
+    /// @notice Seconds `vault` has spent in range, and seconds since it was registered. Their ratio is the vault's
+    ///         uptime: an objective, hook-measured record of how well its curators kept the position active.
+    function uptime(address vault) external view returns (uint256 inRangeSeconds, uint256 totalSeconds) {
+        VaultStats memory st = vaultStats[vault];
+        if (st.registeredAt == 0) return (0, 0);
+        inRangeSeconds = st.inRangeSeconds;
+        if (vaultState[vault].outOfRangeSince == 0) inRangeSeconds += block.timestamp - st.inRangeSince;
+        totalSeconds = block.timestamp - st.registeredAt;
+    }
+
     /// @notice All vaults registered for a pool.
     function vaultsOf(PoolId poolId) external view returns (address[] memory) {
         return _vaults[poolId];
@@ -201,8 +225,12 @@ contract PactHook is BaseHook, IPactHook {
         ModifyLiquidityParams calldata params,
         bytes calldata
     ) internal view override returns (bytes4) {
-        VaultState memory v = _requireVault(sender, key.toId());
-        // Defense in depth: the vault may only add to its own active, mandate-compliant range.
+        VaultState memory v = vaultState[sender];
+        // Pact pools are open: anyone can provide liquidity. Pact vaults are additionally bound by their mandate:
+        // a vault may only add to its own active, mandate-compliant range.
+        if (!v.registered || PoolId.unwrap(poolOfVault[sender]) != PoolId.unwrap(key.toId())) {
+            return this.beforeAddLiquidity.selector;
+        }
         if (params.tickLower != v.tickLower || params.tickUpper != v.tickUpper) revert RangeNotActive();
         int24 width = v.tickUpper - v.tickLower;
         if (
@@ -212,14 +240,14 @@ contract PactHook is BaseHook, IPactHook {
         return this.beforeAddLiquidity.selector;
     }
 
-    /// @dev Also receives the vaults' zero-delta "pokes" (v4 routes liquidityDelta <= 0 here).
-    function _beforeRemoveLiquidity(
-        address sender,
-        PoolKey calldata key,
-        ModifyLiquidityParams calldata,
-        bytes calldata
-    ) internal view override returns (bytes4) {
-        _requireVault(sender, key.toId());
+    /// @dev Removals are unrestricted: v4 positions are keyed by their owner, so nobody can touch a vault's position
+    ///      except the vault itself. Kept as a permission so the hook's address flags stay the same.
+    function _beforeRemoveLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+        internal
+        pure
+        override
+        returns (bytes4)
+    {
         return this.beforeRemoveLiquidity.selector;
     }
 
@@ -259,11 +287,6 @@ contract PactHook is BaseHook, IPactHook {
     // Internal
     // ------------------------------------------------------------------
 
-    function _requireVault(address sender, PoolId id) internal view returns (VaultState memory v) {
-        v = vaultState[sender];
-        if (!v.registered || PoolId.unwrap(poolOfVault[sender]) != PoolId.unwrap(id)) revert NotVault();
-    }
-
     function _currentTick(PoolId id) internal view returns (int24 tick) {
         (, tick,,) = poolManager.getSlot0(id);
     }
@@ -275,9 +298,12 @@ contract PactHook is BaseHook, IPactHook {
         uint64 since = v.outOfRangeSince;
         if (!inRange && since == 0) {
             v.outOfRangeSince = uint64(block.timestamp);
+            VaultStats storage st = vaultStats[vault];
+            st.inRangeSeconds += uint64(block.timestamp) - st.inRangeSince;
             emit OutOfRangeStarted(id, vault, block.timestamp, tick);
         } else if (inRange && since != 0) {
             v.outOfRangeSince = 0;
+            vaultStats[vault].inRangeSince = uint64(block.timestamp);
             emit OutOfRangeEnded(id, vault, block.timestamp, tick);
         }
     }

@@ -8,6 +8,7 @@ import { routerAbi, sameAddr, sqrtPriceAtTick, tokenAbi } from '../lib/chain'
 import { Link } from '../lib/router'
 import { AddrLink } from '../components/Shell'
 import { ModeLabel } from './Explore'
+import { PerformanceCard, SeatCard } from '../components/Perf'
 import { Avatar, Badge, Card, Check, CopyAddress, Empty, PairIcon, Progress, RangeChart, Row, Stat, Tabs, Tag, TokenIcon, TokenInput, type Tone } from '../ui'
 import { fmtDuration, fmtNum, fmtPrice, shortAddr, tokenColor } from '../format'
 import type { VaultSummary } from '../lib/data'
@@ -104,6 +105,10 @@ function Vault({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
             <Composition v={v} price={price} />
           </Card>
 
+          <PerformanceCard v={v} />
+
+          {v.seat && <SeatCard v={v} />}
+
           <Management v={v} chainNow={chainNow} elapsed={elapsed} bondSym={bondSym} />
 
           {v.config.mode !== 0 && <Proposals v={v} chainNow={chainNow} />}
@@ -178,7 +183,7 @@ function Management({ v, chainNow, elapsed, bondSym }: { v: VaultDetail; chainNo
   else summary = `Out of range for ${fmtDuration(elapsed)} (limit ${fmtDuration(v.maxOutOfRange)}). Each curator’s clock restarts when they propose, approve or rebalance, so only curators who did nothing get slashed.`
 
   return (
-    <Card title="Management" action={<ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} />}>
+    <Card title="Management" action={<ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} seat={!!v.seat} />}>
       <p className="card-lede">{MODE_EXPLAIN[v.config.mode]}</p>
       {v.outOfRangeSince > 0 && (
         <div className="clock">
@@ -426,7 +431,7 @@ function OwnerPanel({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
 function ActivityCard({ v }: { v: VaultDetail }) {
   const { data, error } = useLoad(() => readActivity([{ vault: v.address, manager: v.manager }]), [v.manager], 30_000)
   const nameOf = (a?: string) => (a ? v.curators.find((c) => sameAddr(c.address, a))?.name ?? shortAddr(a) : '')
-  const LABEL = { rebalanced: 'Rebalanced', proposed: 'Proposed', approved: 'Approved', cancelled: 'Cancelled', slashed: 'Slashed', bonded: 'Bonded', added: 'Curator added', removed: 'Curator removed' } as const
+  const LABEL = { rebalanced: 'Rebalanced', proposed: 'Proposed', approved: 'Approved', cancelled: 'Cancelled', slashed: 'Slashed', bonded: 'Bonded', added: 'Curator added', removed: 'Curator removed', seatBought: 'Seat bought', seatPriced: 'Seat price set', taxPaid: 'Seat tax to LPs' } as const
   return (
     <Card title="Management history" action={<Tag kind="onchain">From events</Tag>}>
       {error ? (
@@ -441,7 +446,7 @@ function ActivityCard({ v }: { v: VaultDetail }) {
             <li key={`${a.tx}-${a.kind}-${a.detail}`}>
               <span className={`status-dot ${a.kind === 'slashed' ? 'error' : 'ok'}`} aria-hidden="true" />
               <span className="activity-label">{LABEL[a.kind]}</span>
-              <span className="activity-detail">{nameOf(a.curator ?? a.actor)}{a.kind === 'slashed' || a.kind === 'bonded' ? ` · ${fmtBond(v, BigInt(a.detail!))}` : a.detail ? ` · ${a.detail}` : ''}</span>
+              <span className="activity-detail">{nameOf(a.curator ?? a.actor)}{a.kind === 'slashed' || a.kind === 'bonded' || a.kind === 'seatBought' || a.kind === 'seatPriced' || a.kind === 'taxPaid' ? ` · ${fmtBond(v, BigInt(a.detail!))}` : a.detail ? ` · ${a.detail}` : ''}</span>
               <span className="mono subtle">#{String(a.block)}</span>
             </li>
           ))}

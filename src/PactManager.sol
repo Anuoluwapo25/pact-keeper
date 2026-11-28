@@ -57,6 +57,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         uint16 slashBps; // share of a curator's bond slashed per offense
         uint16 reporterBountyBps; // share of the slash paid to the reporter
         bool bondIsCurrency0; // bond token: the pool's currency0 or currency1
+        uint16 seatTaxBpsPerDay; // Autonomous only: Harberger seat tax per day on the seat price (0 = no seat market)
     }
 
     struct Curator {
@@ -93,6 +94,8 @@ contract PactManager is IPactManager, ReentrancyGuard {
     uint256 public constant BOND_WITHDRAWAL_DELAY = 7 days;
     uint32 public constant MIN_PROPOSAL_TTL = 10 minutes;
     uint32 public constant MAX_PROPOSAL_TTL = 30 days;
+    uint16 public constant MAX_SEAT_TAX_BPS_PER_DAY = 1000; // 10% of the price per day
+    uint256 public constant INITIAL_SEAT_PRICE_MULTIPLE = 20; // a new seat starts at 20 × minBond
 
     // ------------------------------------------------------------------
     // State
@@ -116,6 +119,17 @@ contract PactManager is IPactManager, ReentrancyGuard {
     mapping(address => uint256) public latestProposalOf;
 
     CuratorChange[] internal _changes;
+
+    /// @notice Harberger seat (Autonomous vaults with `seatTaxBpsPerDay > 0`): the curator's self-assessed price for
+    ///         the right to manage this vault. Anyone can buy the seat at this price; the holder pays a daily tax on
+    ///         it from their bond, to the LPs.
+    uint256 public seatPrice;
+    /// @notice Seat tax is settled up to this time.
+    uint64 public taxPaidUntil;
+    /// @notice All seat tax ever paid to LPs, in the bond token.
+    uint256 public totalTaxPaid;
+    /// @notice Times the seat changed hands through `buySeat`.
+    uint32 public seatSales;
 
     // ------------------------------------------------------------------
     // Errors and events
@@ -146,6 +160,10 @@ contract PactManager is IPactManager, ReentrancyGuard {
     error CuratorNotRegistered();
     error CuratorAlreadyActive();
     error TooManyCurators();
+    error NoSeatMarket();
+    error NotSeatHolder();
+    error AlreadySeatHolder();
+    error SeatPriceAboveMax();
 
     event Initialized(address indexed vault, address indexed owner, Mode mode, uint8 threshold);
     event CuratorAdded(address indexed curator);
@@ -162,6 +180,9 @@ contract PactManager is IPactManager, ReentrancyGuard {
     event ProposalApproved(uint256 indexed proposalId, address indexed approver);
     event ProposalCancelled(uint256 indexed proposalId, address indexed by);
     event Slashed(address indexed curator, address indexed reporter, uint256 slashAmount, uint256 bounty);
+    event SeatPriceSet(address indexed holder, uint256 price);
+    event SeatBought(address indexed from, address indexed to, uint256 pricePaid, uint256 newPrice);
+    event SeatTaxPaid(address indexed holder, uint256 amount);
 
     /// @dev The implementation contract can never be initialized; only clones are.
     constructor() {
@@ -203,6 +224,10 @@ contract PactManager is IPactManager, ReentrancyGuard {
         for (uint256 i; i < curators.length; ++i) {
             _addCurator(curators[i]);
         }
+        if (cfg.seatTaxBpsPerDay > 0) {
+            seatPrice = cfg.minBond * INITIAL_SEAT_PRICE_MULTIPLE;
+            taxPaidUntil = uint64(block.timestamp);
+        }
         emit Initialized(address(vault_), owner_, cfg.mode, cfg.threshold);
     }
 
@@ -211,9 +236,11 @@ contract PactManager is IPactManager, ReentrancyGuard {
         if (cfg.minBond == 0 || cfg.slashBps == 0 || cfg.slashBps > BPS || cfg.reporterBountyBps > BPS) {
             revert InvalidConfig();
         }
+        if (cfg.seatTaxBpsPerDay > MAX_SEAT_TAX_BPS_PER_DAY) revert InvalidConfig();
         if (cfg.mode == Mode.Autonomous) {
             if (curatorCount != 1 || cfg.threshold != 0) revert InvalidConfig();
         } else {
+            if (cfg.seatTaxBpsPerDay != 0) revert InvalidConfig(); // the seat market is for single-curator vaults
             if (cfg.proposalTtl < MIN_PROPOSAL_TTL || cfg.proposalTtl > MAX_PROPOSAL_TTL) revert InvalidConfig();
             if (cfg.mode == Mode.Approval) {
                 if (cfg.threshold != 0) revert InvalidConfig();
@@ -230,6 +257,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
 
     /// @notice Adds `amount` of the bond token to the caller's bond. Callable by any listed curator.
     function postBond(uint256 amount) external nonReentrant {
+        _settleSeatTax();
         Curator storage c = _curators[msg.sender];
         if (!c.active) revert NotCurator();
         if (amount == 0) revert ZeroAmount();
@@ -253,6 +281,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     /// @notice Pays out a requested bond withdrawal after the delay.
     /// @dev An active, unsuspended curator can't go below `minBond` while LPs are in the vault.
     function executeBondWithdrawal() external nonReentrant {
+        _settleSeatTax();
         Curator storage c = _curators[msg.sender];
         uint256 amount = c.pendingBondWithdrawal;
         if (amount == 0) revert NoPendingWithdrawal();
@@ -403,6 +432,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     ///         took no valid action (proposal, approval, rebalance) within that window. The reporter gets
     ///         `reporterBountyBps` of the slash; the rest goes to the vault's LPs. The curator is suspended.
     function slash(address curator) external nonReentrant {
+        _settleSeatTax();
         if (!isSlashable(curator)) revert NotNegligent();
         Curator storage c = _curators[curator];
         uint256 slashAmount = c.bond * _config.slashBps / BPS;
@@ -442,6 +472,106 @@ contract PactManager is IPactManager, ReentrancyGuard {
         uint256 start = _max(_max(since, c.activatedAt), c.lastActionAt);
         uint256 deadline = start + vault.maxOutOfRangeDuration() + 1;
         return deadline > block.timestamp ? deadline - block.timestamp : 0;
+    }
+
+    // ------------------------------------------------------------------
+    // Harberger seat market (Autonomous vaults with a seat tax)
+    // ------------------------------------------------------------------
+
+    /// @notice Buys the right to manage this vault from the current holder, at the holder's own price.
+    ///         The price goes to the outgoing holder (their bond stays theirs, behind the usual withdrawal delay).
+    ///         A suspended (slashed) or foreclosed holder's seat is free.
+    /// @param maxPrice Reverts if the price is above this, so the holder can't raise it under the buyer.
+    /// @param newPrice The buyer's own price for the seat, taxed daily from their bond.
+    /// @param bondAmount Bond the buyer posts now; with any bond they already have here it must reach `minBond`.
+    function buySeat(uint256 maxPrice, uint256 newPrice, uint256 bondAmount) external nonReentrant {
+        if (_config.seatTaxBpsPerDay == 0) revert NoSeatMarket();
+        _settleSeatTax();
+        address holder = seatHolder();
+        if (holder == msg.sender) revert AlreadySeatHolder();
+        uint256 price = currentSeatPrice();
+        if (price > maxPrice) revert SeatPriceAboveMax();
+
+        if (holder != address(0)) {
+            if (price > 0) bondToken.safeTransferFrom(msg.sender, holder, price);
+            _removeCurator(holder);
+        }
+        _addCurator(msg.sender); // requires registration
+        Curator storage c = _curators[msg.sender];
+        if (bondAmount > 0) {
+            bondToken.safeTransferFrom(msg.sender, address(this), bondAmount);
+            c.bond += bondAmount;
+            emit BondPosted(msg.sender, bondAmount, c.bond);
+        }
+        if (c.bond < _config.minBond) revert InsufficientBond();
+
+        seatPrice = newPrice;
+        taxPaidUntil = uint64(block.timestamp);
+        ++seatSales;
+        emit SeatBought(holder, msg.sender, price, newPrice);
+        emit SeatPriceSet(msg.sender, newPrice);
+    }
+
+    /// @notice The holder re-prices their seat. A higher price costs more tax; a lower one invites a buyout.
+    function setSeatPrice(uint256 newPrice) external nonReentrant {
+        if (_config.seatTaxBpsPerDay == 0) revert NoSeatMarket();
+        if (msg.sender != seatHolder()) revert NotSeatHolder();
+        _settleSeatTax();
+        seatPrice = newPrice;
+        emit SeatPriceSet(msg.sender, newPrice);
+    }
+
+    /// @notice Pays the seat tax accrued so far from the holder's bond to the LPs. Anyone can call it.
+    function settleSeatTax() external nonReentrant {
+        _settleSeatTax();
+    }
+
+    /// @notice The active curator of a seat-market vault (address(0) if none).
+    function seatHolder() public view returns (address) {
+        for (uint256 i; i < _curatorList.length; ++i) {
+            if (_curators[_curatorList[i]].active) return _curatorList[i];
+        }
+        return address(0);
+    }
+
+    /// @notice What buying the seat costs right now: the holder's price, or 0 if there is no holder or the holder
+    ///         is suspended or has run out of bond.
+    function currentSeatPrice() public view returns (uint256) {
+        address holder = seatHolder();
+        if (holder == address(0)) return 0;
+        Curator storage c = _curators[holder];
+        if (c.suspended || c.bond <= seatTaxOwed()) return 0;
+        return seatPrice;
+    }
+
+    /// @notice Seat tax accrued since the last settlement, capped at the holder's bond.
+    function seatTaxOwed() public view returns (uint256) {
+        if (_config.seatTaxBpsPerDay == 0) return 0;
+        address holder = seatHolder();
+        if (holder == address(0) || _curators[holder].suspended) return 0;
+        uint256 owed = seatPrice * _config.seatTaxBpsPerDay * (block.timestamp - taxPaidUntil) / (BPS * 1 days);
+        uint256 bond = _curators[holder].bond;
+        return owed > bond ? bond : owed;
+    }
+
+    /// @dev Moves accrued tax from the holder's bond to the vault's LPs. If the bond runs out, the seat is
+    ///      foreclosed: its price drops to 0 and anyone can take it.
+    function _settleSeatTax() internal {
+        if (_config.seatTaxBpsPerDay == 0) return;
+        uint256 owed = seatTaxOwed();
+        taxPaidUntil = uint64(block.timestamp);
+        if (owed == 0) return;
+        address holder = seatHolder();
+        Curator storage c = _curators[holder];
+        c.bond -= owed;
+        totalTaxPaid += owed;
+        if (c.bond == 0) {
+            seatPrice = 0;
+            emit SeatPriceSet(holder, 0);
+        }
+        bondToken.forceApprove(address(vault), owed);
+        vault.receiveSlash(owed, _config.bondIsCurrency0);
+        emit SeatTaxPaid(holder, owed);
     }
 
     // ------------------------------------------------------------------
@@ -527,10 +657,14 @@ contract PactManager is IPactManager, ReentrancyGuard {
     /// @inheritdoc IPactManager
     function depositsOpen() external view returns (bool) {
         uint256 active;
+        address holder = _config.seatTaxBpsPerDay > 0 ? seatHolder() : address(0);
+        uint256 owed = seatTaxOwed();
         for (uint256 i; i < _curatorList.length; ++i) {
-            Curator storage c = _curators[_curatorList[i]];
+            address a = _curatorList[i];
+            Curator storage c = _curators[a];
             if (!c.active) continue;
-            if (c.suspended || c.bond < _config.minBond) return false;
+            uint256 bond = a == holder ? c.bond - owed : c.bond;
+            if (c.suspended || bond < _config.minBond) return false;
             ++active;
         }
         return active != 0;

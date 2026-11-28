@@ -29,14 +29,15 @@ interface IWETH {
 ///
 ///   Core:  CuratorRegistry, PactManager implementation, PactFactory, PactHook (address mined, registrar = factory)
 ///   Pool:  USDC/WETH, 0.30% fee, tick spacing 60, created with the hook at 1 WETH = PACT_ETH_PRICE USDC
-///   Demo:  the broadcaster registers as a curator and creates an Autonomous vault. With DEMO_CURATOR_KEYS
-///          (comma-separated private keys of throwaway testnet wallets, DEMO ONLY), those wallets register as
-///          curators and the script also creates an Approval vault and a 2-of-3 Collaborative vault.
+///   Demo:  the broadcaster registers as a curator and creates "Seat A", an Autonomous vault with an open Harberger
+///          seat. With DEMO_CURATOR_KEYS (comma-separated private keys of throwaway testnet wallets, DEMO ONLY), those
+///          wallets register as curators and the script also creates "Seat B" (a second seat vault, for the curator
+///          league), an Approval vault and a 2-of-3 Collaborative vault.
 ///          Curator bonds are in WETH. Seed deposits are small (DEMO_USDC_PER_VAULT USDC each, plus matching WETH).
 ///
 /// Tokens:
 ///   Sepolia: Circle's USDC (6 decimals) and WETH9 (18 decimals). The broadcaster needs USDC from
-///            https://faucet.circle.com (default seed: 6 USDC) and Sepolia ETH (it wraps what it needs, ~0.04 ETH).
+///            https://faucet.circle.com (default seed: 8 USDC with demo curators, 2 without) and Sepolia ETH (it wraps what it needs: ~0.11 ETH with demo curators, ~0.04 without).
 ///   Anvil:   mock tokens with the same symbols and decimals, minted freely.
 ///
 /// Environment (all optional): PACT_USDC, PACT_WETH, PACT_ROUTER, PACT_ETH_PRICE (default 3000),
@@ -51,7 +52,10 @@ contract DeployPact is Script {
     address constant SEPOLIA_ROUTER = 0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe;
     int24 constant SPACING = 60;
     int24 constant HALF_RANGE = 300; // initial vault range: centre ± 300 ticks (about ±3%)
-    uint256 constant BOND = 0.005 ether; // WETH per curator
+    uint256 constant BOND = 0.005 ether; // WETH per curator (the mandate's minimum)
+    // Seat holders pay tax from their bond, so they post the minimum plus 30 days of tax at the initial seat price
+    // (20 × minimum at 1% per day): otherwise the first day's tax would drop them below the minimum.
+    uint256 constant SEAT_BOND = BOND + (BOND * 20) * 100 / 10_000 * 30;
 
     IPoolManager poolManager;
     PoolSwapTest router;
@@ -144,15 +148,15 @@ contract DeployPact is Script {
 
     function _demoAutonomous() internal returns (address vault, address manager) {
         bool multi = bytes(vm.envOr("DEMO_CURATOR_KEYS", string(""))).length != 0;
-        _requireFunds(multi ? 3 : 1, multi ? 2 : 1, multi ? 3 : 0);
+        // Vaults: seat A (+ seat B, approval, 2-of-3 with demo curators). Bonds: own = seat A (+ 2-of-3);
+        // demo curators = seat B + approval + 2-of-3 (c1), 2-of-3 (c2).
+        // WETH bonds: own = seat A (+ 2-of-3); demo curators = seat B + approval + 2-of-3 (c1), 2-of-3 (c2).
+        _requireFunds(multi ? 4 : 1, multi ? SEAT_BOND + 5 * BOND + SEAT_BOND : SEAT_BOND);
 
         vm.startBroadcast();
-        (vault, manager) = factory.createVault(
-            _params(
-                _cfg(PactManager.Mode.Autonomous, 0), _list(me), string.concat("Pact Autonomous ", _pair()), "pAUTO"
-            )
-        );
-        _bond(manager);
+        (vault, manager) =
+            factory.createVault(_params(_seatCfg(), _list(me), string.concat("Pact Seat ", _pair(), " A"), "pSEATA"));
+        _bondAmount(manager, SEAT_BOND);
         _deposit(vault);
         vm.stopBroadcast();
     }
@@ -175,7 +179,7 @@ contract DeployPact is Script {
         vm.startBroadcast();
         if (c1.balance < 0.005 ether) payable(c1).transfer(0.01 ether);
         if (c2.balance < 0.005 ether) payable(c2).transfer(0.01 ether);
-        weth.transfer(c1, 2 * BOND); // c1 curates two vaults
+        weth.transfer(c1, SEAT_BOND + 2 * BOND); // c1 curates three vaults (one seat)
         weth.transfer(c2, BOND);
         vm.stopBroadcast();
 
@@ -183,6 +187,8 @@ contract DeployPact is Script {
         _registerDemoCurator(k2, "Delta Works", "Wide ranges, low rebalance frequency.");
 
         vm.startBroadcast();
+        (address sv, address sm) =
+            factory.createVault(_params(_seatCfg(), _list(c1), string.concat("Pact Seat ", _pair(), " B"), "pSEATB"));
         (address av, address am) = factory.createVault(
             _params(_cfg(PactManager.Mode.Approval, 0), _list(c1), string.concat("Pact Approval ", _pair()), "pAPPR")
         );
@@ -197,16 +203,19 @@ contract DeployPact is Script {
         _bond(cm);
         vm.stopBroadcast();
 
-        _bondAs(k1, am);
-        _bondAs(k1, cm);
-        _bondAs(k2, cm);
+        _bondAs(k1, sm, SEAT_BOND);
+        _bondAs(k1, am, BOND);
+        _bondAs(k1, cm, BOND);
+        _bondAs(k2, cm, BOND);
 
         // Deposits open only once every curator of a vault is bonded.
         vm.startBroadcast();
+        _deposit(sv);
         _deposit(av);
         _deposit(cv);
         vm.stopBroadcast();
 
+        console.log("Seat vault B      ", sv);
         console.log("Approval vault    ", av);
         console.log("Collaborative vault", cv);
         console.log("Demo curators     ", c1, c2);
@@ -216,11 +225,10 @@ contract DeployPact is Script {
 
     /// @dev Fails early with a clear message instead of halfway through the broadcast. On Sepolia, wraps the ETH
     ///      needed for bonds and deposits.
-    function _requireFunds(uint256 deposits, uint256 ownBonds, uint256 curatorBonds) internal {
+    function _requireFunds(uint256 deposits, uint256 bondWeth) internal {
         if (local) return; // minted in _core
         uint256 usdcNeeded = deposits * usdcPerVault;
-        uint256 wethNeeded =
-            (ownBonds + curatorBonds) * BOND + deposits * 2 * DemoMarket.wethFor(usdcPerVault, ethPrice);
+        uint256 wethNeeded = bondWeth + deposits * 2 * DemoMarket.wethFor(usdcPerVault, ethPrice);
         require(
             usdc.balanceOf(me) >= usdcNeeded,
             string.concat(
@@ -241,16 +249,20 @@ contract DeployPact is Script {
         vm.stopBroadcast();
     }
 
-    function _bondAs(uint256 pk, address manager) internal {
+    function _bondAs(uint256 pk, address manager, uint256 amount) internal {
         vm.startBroadcast(pk);
         weth.approve(manager, type(uint256).max);
-        PactManager(manager).postBond(BOND);
+        PactManager(manager).postBond(amount);
         vm.stopBroadcast();
     }
 
     function _bond(address manager) internal {
+        _bondAmount(manager, BOND);
+    }
+
+    function _bondAmount(address manager, uint256 amount) internal {
         weth.approve(manager, type(uint256).max);
-        PactManager(manager).postBond(BOND);
+        PactManager(manager).postBond(amount);
     }
 
     /// @dev Deposits `usdcPerVault` USDC with up to twice the matching WETH; the vault takes what fits its mix.
@@ -264,6 +276,12 @@ contract DeployPact is Script {
 
     // ------------------------------------------------------------------ params
 
+    /// @dev Autonomous vault with an open Harberger seat: 1% of the seat price per day in tax, to LPs.
+    function _seatCfg() internal view returns (PactManager.Config memory c) {
+        c = _cfg(PactManager.Mode.Autonomous, 0);
+        c.seatTaxBpsPerDay = 100;
+    }
+
     function _cfg(PactManager.Mode mode, uint8 threshold) internal view returns (PactManager.Config memory) {
         return PactManager.Config({
             mode: mode,
@@ -273,7 +291,8 @@ contract DeployPact is Script {
             minBond: BOND,
             slashBps: 5000,
             reporterBountyBps: 1000,
-            bondIsCurrency0: address(weth) < address(usdc)
+            bondIsCurrency0: address(weth) < address(usdc),
+            seatTaxBpsPerDay: 0
         });
     }
 

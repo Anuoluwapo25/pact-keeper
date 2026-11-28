@@ -1,4 +1,4 @@
-# PactLiquidity — Architecture (v2)
+# PactLiquidity — Architecture (v2.1: open pools, uptime record, Harberger seats)
 
 Core principle: **liquidity management is delegated, not surrendered.** The LP chooses who manages the position, what they may do, and who must agree. The contracts enforce all of it, and the LP can always leave.
 
@@ -40,9 +40,10 @@ Permissions: `beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `after
   - the pool has fewer than `MAX_VAULTS_PER_POOL` (8) vaults.
 
   It then copies the vault's range and width limits into the hook, into one packed slot: `VaultState { registered, tickLower, tickUpper, minWidth, maxWidth, outOfRangeSince }`. `unregisterVault` frees a slot, but only if the vault's position holds no liquidity (the factory's prune path).
-- **Liquidity access.** `beforeAdd` and `beforeRemove` require the `sender` to be a vault registered for this pool. Adds must also match the vault's stored range and width limits. Each vault owns its own v4 position (the owner is the vault's address), so vaults in the same pool never touch each other's liquidity.
+- **Open pools, bound vaults.** Anyone can add or remove liquidity in a Pact pool, so pools can be as deep as any other. When the `sender` is a vault registered for this pool, `beforeAdd` also requires the add to match the vault's stored range and width limits. Every v4 position is keyed by its owner, so nobody but the vault can touch a vault's position (checked by an invariant test).
 - **Start-of-block price.** `beforeSwap` stores `sqrtPriceX96` on the first swap of each block.
 - **Per-vault clocks.** `afterSwap` reads the tick once, then loops over the pool's vaults (at most 8). For each one it starts or clears `outOfRangeSince` using the stored range, with no external calls. The vault calls `onRangeChanged(lower, upper)` inside its rebalance callback, *before* it adds liquidity to the new range. That updates the stored range and restarts that vault's clock.
+- **Uptime record.** `VaultStats { registeredAt, inRangeSeconds, inRangeSince }` per vault, written only when a vault enters or leaves its range (so swaps that don't change a vault's status cost no extra writes). `uptime(vault)` returns time in range and time since registration, including the current open period. This is the curator's objective performance record; the app's Curator league ranks vaults by it.
 
 ## PactVault
 
@@ -56,6 +57,10 @@ Permissions: `beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `after
 
   It then removes all liquidity, collects fees, switches the range, calls `hook.onRangeChanged`, re-adds as much liquidity as the idle balances allow, and increments `rebalanceCount`, which proposals use as their epoch.
 - **`receiveSlash(amount, inCurrency0)`** can only be called by the manager. It pulls tokens with `transferFrom` and adds them to idle, which raises every share's value.
+
+## PactVault: fee record
+
+`feesEarned0` / `feesEarned1` accumulate every fee the position collects. Fees are collected (zero-delta poke) on every deposit, withdrawal and rebalance, and by `collectFees()`, which anyone can call. Rebalances now collect fees *before* removing liquidity, so fees are never mixed into principal. `createdAt` lets the app compute fee APR = fees value ÷ current value, annualised over the vault's age.
 
 ## PactManager
 
@@ -100,6 +105,14 @@ Market losses never count. Only time out of range does, which anyone can verify 
 
 **Revocation.** The owner calls `scheduleCuratorChange(curator, add)`. After `changeDelay`, anyone can call `executeCuratorChange`. The owner can also `cancelCuratorChange`, or `removeSuspendedCurator` at once. A curator must be registered before they can be added. An Autonomous vault never has more than one active curator.
 
+**Harberger seat market** (Autonomous vaults with `seatTaxBpsPerDay > 0`, at most 10%/day):
+- The seat holder is the vault's single active curator. `seatPrice` is self-assessed and starts at 20 × `minBond`.
+- Tax accrues continuously at `seatPrice × seatTaxBpsPerDay` per day. `_settleSeatTax` moves it from the holder's bond to the vault's LPs (via `receiveSlash`). It runs before every bond change, slash, re-price and purchase, and anyone can trigger it with `settleSeatTax()`.
+- `buySeat(maxPrice, newPrice, bondAmount)`: the buyer (a registered curator) pays the current price straight to the holder, posts a bond (total at least `minBond`), and takes over immediately; the old holder is removed. `maxPrice` stops the holder from raising the price under the buyer.
+- The seat is **free** when the holder is suspended (slashed) or their bond can't cover the tax owed (foreclosure: the bond is exhausted and the price drops to 0).
+- A seller stays slashable for an out-of-range episode during their tenure (their window ends at removal), so selling can't dodge a slash. Their bond stays theirs, behind the usual 7-day withdrawal delay.
+- `depositsOpen` uses the holder's bond net of tax owed, so an under-bonded holder closes deposits without anyone settling first.
+
 ## CuratorRegistry
 
 - **Self-reported:** `register(name, metadataURI)` and `updateProfile`. Nothing checks these.
@@ -142,6 +155,10 @@ User/manager ─► PactVault.deposit | withdraw | rebalance   (nonReentrant)
 | Self-approval, duplicate approval | Both are explicitly rejected. Approvals are counted over the current curator set. |
 | Replay, double execution, stale proposals | Epoch tied to `rebalanceCount`, a deadline, and the `Executed` status set before the external call. |
 | One vault affects another | Separate positions, a packed per-vault state in the hook, one manager clone per vault, and the isolation invariant test. |
+| Seat buyer front-run by a price increase | `buySeat` takes `maxPrice` and reverts if the price is higher. |
+| Selling the seat to escape a slash | The seller stays liable for the episode up to their removal time. |
+| Seat holder hiding under-bonding | Deposits close when bond − tax owed < `minBond`; a bankrupt holder's seat is free. |
+| Outsider LPs interfering with vaults | Positions are keyed by owner; the invariant `outsideLPsCantTouchVaultPosition` checks it. |
 | Vault slots in a pool filled by griefers | Cap of 8, factory-only registration, and pruning of vaults that never received a deposit. |
 | Unfair slashing | Each curator's window restarts on any valid action. Removed curators are liable only for their own tenure. Slashing only ever covers time out of range. |
 | Owner abuse | The owner can't touch the mandate or funds. Curator changes are time-locked so LPs can leave first. Withdrawals are always open. |

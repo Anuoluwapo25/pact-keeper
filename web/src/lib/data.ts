@@ -22,6 +22,30 @@ export type ManagerConfig = {
   slashBps: number
   reporterBountyBps: number
   bondIsCurrency0: boolean
+  /** Harberger seat tax per day in bps of the seat price; 0 = no seat market. */
+  seatTaxBpsPerDay: number
+}
+
+/** The Harberger seat of a single-curator vault. Prices and tax are in the bond token. */
+export type SeatInfo = {
+  holder?: Address
+  price: bigint // the holder's self-assessed price
+  buyPrice: bigint // what buying costs right now (0 when the holder is slashed or out of bond)
+  taxOwed: bigint
+  taxPerDay: bigint
+  totalTaxPaid: bigint
+  sales: number
+}
+
+/** Objective, on-chain performance record. Uptime is measured by the hook; fees by the vault. */
+export type Performance = {
+  inRangeSeconds: number
+  totalSeconds: number
+  uptime: number // 0..1
+  feesEarned: [bigint, bigint]
+  feesValue: number // in the market's quote token
+  feeApr: number // feesValue / tvl, annualised over the vault's age
+  ageSeconds: number
 }
 
 export type CuratorSeat = {
@@ -82,10 +106,13 @@ export type VaultSummary = {
   config: ManagerConfig
   curators: CuratorSeat[]
   depositsOpen: boolean
+  /** Chain time when this was read; use it (not the browser clock) for durations. */
+  blockTime: number
+  seat?: SeatInfo
+  perf: Performance
 }
 
 export type VaultDetail = VaultSummary & {
-  blockTime: number
   minWidth: number
   maxWidth: number
   minInterval: number
@@ -216,16 +243,34 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
     pc.readContract({ ...m, functionName: 'depositsOpen' }),
     pc.readContract({ address: DEPLOYMENT!.hook, abi: hookAbi, functionName: 'outOfRangeSince', args: [r.vault] }),
   ])
-  const [slot0, sym0, sym1, dec0, dec1, curators] = await Promise.all([
+  const [slot0, sym0, sym1, dec0, dec1, curators, up, fees0, fees1, createdAt, block, seat] = await Promise.all([
     readSlot0(poolId),
     symbolOf(key.currency0),
     symbolOf(key.currency1),
     decimalsOf(key.currency0),
     decimalsOf(key.currency1),
     Promise.all(list.map((a) => readSeat(r.manager, a))),
+    pc.readContract({ address: DEPLOYMENT!.hook, abi: hookAbi, functionName: 'uptime', args: [r.vault] }),
+    pc.readContract({ ...v, functionName: 'feesEarned0' }),
+    pc.readContract({ ...v, functionName: 'feesEarned1' }),
+    pc.readContract({ ...v, functionName: 'createdAt' }),
+    pc.getBlock(),
+    cfg.seatTaxBpsPerDay > 0 ? readSeatInfo(r.manager, cfg.seatTaxBpsPerDay) : Promise.resolve(undefined),
   ])
   const [lower, upper] = range
   const market = makeMarket([sym0, sym1], [dec0, dec1])
+  const tvl = market.value(assets, slot0.tick)
+  const ageSeconds = Math.max(1, Number(block.timestamp) - Number(createdAt))
+  const feesValue = market.value([fees0, fees1], slot0.tick)
+  const perf: Performance = {
+    inRangeSeconds: Number(up[0]),
+    totalSeconds: Number(up[1]),
+    uptime: up[1] > 0n ? Number(up[0]) / Number(up[1]) : 1,
+    feesEarned: [fees0, fees1],
+    feesValue,
+    feeApr: tvl > 0 ? (feesValue / tvl) * ((365 * 86400) / ageSeconds) : 0,
+    ageSeconds,
+  }
   return {
     address: r.vault,
     manager: r.manager,
@@ -243,7 +288,7 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
     inRange: slot0.tick >= lower && slot0.tick < upper,
     outOfRangeSince: Number(since),
     assets: [assets[0], assets[1]],
-    tvl: market.value(assets, slot0.tick),
+    tvl,
     totalSupply,
     config: {
       mode: cfg.mode as Mode,
@@ -254,16 +299,56 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
       slashBps: cfg.slashBps,
       reporterBountyBps: cfg.reporterBountyBps,
       bondIsCurrency0: cfg.bondIsCurrency0,
+      seatTaxBpsPerDay: cfg.seatTaxBpsPerDay,
     },
     curators,
     depositsOpen,
+    blockTime: Number(block.timestamp),
+    seat,
+    perf,
+  }
+}
+
+async function readSeatInfo(manager: Address, taxBps: number): Promise<SeatInfo> {
+  const m = { address: manager, abi: managerAbi } as const
+  const [holder, price, buyPrice, taxOwed, totalTaxPaid, sales] = await Promise.all([
+    pc.readContract({ ...m, functionName: 'seatHolder' }),
+    pc.readContract({ ...m, functionName: 'seatPrice' }),
+    pc.readContract({ ...m, functionName: 'currentSeatPrice' }),
+    pc.readContract({ ...m, functionName: 'seatTaxOwed' }),
+    pc.readContract({ ...m, functionName: 'totalTaxPaid' }),
+    pc.readContract({ ...m, functionName: 'seatSales' }),
+  ])
+  return {
+    holder: holder === '0x0000000000000000000000000000000000000000' ? undefined : holder,
+    price,
+    buyPrice,
+    taxOwed,
+    taxPerDay: (price * BigInt(taxBps)) / 10000n,
+    totalTaxPaid,
+    sales: Number(sales),
   }
 }
 
 export async function listVaults(): Promise<VaultSummary[]> {
   const records = await listVaultRecords()
-  const out = await Promise.all(records.map((r) => readVaultSummary(r).catch(() => undefined)))
-  return out.filter((x): x is VaultSummary => !!x)
+  let firstError: unknown
+  const out = await Promise.all(
+    records.map((r) =>
+      readVaultSummary(r).catch((e) => {
+        firstError ??= e
+        return undefined
+      }),
+    ),
+  )
+  const ok = out.filter((x): x is VaultSummary => !!x)
+  // Vaults exist but none can be read: almost always contracts older than this app. Say so instead of "no vaults".
+  if (records.length > 0 && ok.length === 0) {
+    throw new Error(
+      `The ${records.length} vault${records.length === 1 ? '' : 's'} on this network can't be read by this version of the app. The contracts here are probably an older deployment: redeploy with script/DeployPact.s.sol and run npm run sync. (${firstError instanceof Error ? firstError.message.split('\n')[0] : 'read failed'})`,
+    )
+  }
+  return ok
 }
 
 export async function readVaultDetail(vault: Address, account?: Address): Promise<VaultDetail> {
@@ -426,7 +511,7 @@ export function seatsByCurator(vaults: VaultSummary[]) {
 // ---------------------------------------------------------------- activity (event logs)
 
 export type ActivityItem = {
-  kind: 'rebalanced' | 'proposed' | 'approved' | 'cancelled' | 'slashed' | 'bonded' | 'added' | 'removed'
+  kind: 'rebalanced' | 'proposed' | 'approved' | 'cancelled' | 'slashed' | 'bonded' | 'added' | 'removed' | 'seatBought' | 'seatPriced' | 'taxPaid'
   vault: Address
   manager: Address
   actor?: Address
@@ -475,6 +560,15 @@ export async function readActivity(managers: { vault: Address; manager: Address 
           break
         case 'BondPosted':
           items.push({ ...base, kind: 'bonded', curator: a.curator, detail: String(a.amount) })
+          break
+        case 'SeatBought':
+          items.push({ ...base, kind: 'seatBought', curator: a.to, actor: a.from, detail: String(a.pricePaid) })
+          break
+        case 'SeatPriceSet':
+          items.push({ ...base, kind: 'seatPriced', curator: a.holder, detail: String(a.price) })
+          break
+        case 'SeatTaxPaid':
+          items.push({ ...base, kind: 'taxPaid', curator: a.holder, detail: String(a.amount) })
           break
         case 'CuratorAdded':
           items.push({ ...base, kind: 'added', curator: a.curator })

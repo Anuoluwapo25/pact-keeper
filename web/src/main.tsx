@@ -10,10 +10,12 @@ import VaultPage from './pages/VaultPage'
 import Curators, { CuratorProfilePage } from './pages/Curators'
 import CreateVault from './pages/CreateVault'
 import CuratorHub from './pages/CuratorHub'
+import League from './pages/League'
 import { Empty } from './ui'
 
 const TITLES: [RegExp, string][] = [
   [/^\/app$/, 'Vaults'],
+  [/^\/league$/, 'Curator league'],
   [/^\/vaults\//, 'Vault'],
   [/^\/curators\/.+/, 'Curator'],
   [/^\/curators$/, 'Curators'],
@@ -30,6 +32,7 @@ function Routes() {
   let page
   if (legacyVault) page = <VaultPage address={legacyVault} />
   else if (path === '/app') page = <Explore />
+  else if (path === '/league') page = <League />
   else if (path.startsWith('/vaults/')) page = <VaultPage address={path.split('/')[2]} />
   else if (path === '/curators') page = <Curators />
   else if (path.startsWith('/curators/')) page = <CuratorProfilePage address={path.split('/')[2]} />

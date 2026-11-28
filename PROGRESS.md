@@ -2,19 +2,16 @@
 
 Last updated: 2026-11-27. Read this first if you are picking up the project (human or AI).
 
-## Current state at a glance
+## Current state at a glance (2026-11-28)
 
-- **Working now:**
-  - Smart contracts v2 (`src/`): `PactHook`, `PactVault`, `PactManager`, `CuratorRegistry`, `PactFactory`, `PactVaultDeployer`.
-  - Tests (`test/`): `forge test` passes **103 / 103** tests across 11 suites (verified 2026-11-27).
-  - Deploy & demo scripts (`script/DeployPact.s.sol`, `script/SlashDemo.s.sol`): tested on local Anvil (`31337`).
-  - Web app (`web/`): Landing page, vault list, vault page, curators, create-vault flow, curator hub. Tested locally against Anvil.
-  - Foundry keystore: `pact-deployer` (`0xb99CBf13D64fea55E9F6bfD9a1Bb6FDE7FCAf96b`) is already set up locally.
-- **Not done yet:**
-  - **Deploy v2 to Sepolia** (`broadcast/DeployPact.s.sol/` only has `31337`, no `11155111` yet).
-  - Clean `.env` (currently has pasted v1 output lines that break `source .env`).
-  - Sync & run the web app against Sepolia, then do a full MetaMask browser click-through.
-  - Host `web/` (e.g. Vercel) and record a demo video.
+- **Hackathon:** UHI11, theme "Curated Liquidity" (active management and curation).
+- **Pitch:** "Curated liquidity, without blind trust." Three mechanisms:
+  1. **Proof of performance:** the hook measures each vault's uptime, and the vault records fees.
+  2. **Harberger seats:** the right to curate is always for sale, and the holder pays a daily tax to LPs.
+  3. **Slashing for neglect.**
+- **Working now (local anvil):** contracts v2.1, **114/114 tests**, deploy script, the `script/local-demo.sh` story, and the whole web app including the new `/league` page, verified with screenshots against live local chain data.
+- **IMPORTANT, Sepolia is out of date.** A v2 deployment exists (factory `0x84dd1b58…5c37`), but the contracts changed since then: open pools, the uptime record, the fee record, the seat market. The current app **cannot read it**, and it shows an "older deployment" error. **Redeploy v2.1 to Sepolia** (step 3 below) before showing the app on Sepolia.
+- **Not done:** Sepolia redeploy, a MetaMask click-through on Sepolia, hosting on Vercel, a demo video.
 
 ## What the project is
 
@@ -34,7 +31,7 @@ Full details: [README.md](README.md) (usage) and [ARCHITECTURE.md](ARCHITECTURE.
 | Part | Status |
 |---|---|
 | Smart contracts v2 (`src/`) | **Done.** PactHook, PactVault, PactManager, CuratorRegistry, PactFactory, PactVaultDeployer |
-| Tests (`test/`) | **Done.** `forge test` → 103 passing, including fuzz and invariant tests |
+| Tests (`test/`) | **Done.** `forge test` → 114 passing, including fuzz, invariant, USDC/WETH-decimals and seat-market tests |
 | Deploy scripts (`script/DeployPact.s.sol`, `script/SlashDemo.s.sol`) | **Done.** Tested on local anvil |
 | Web app (`web/`) | **Done.** Landing page, vault list, vault page, curators, create-vault flow, curator hub. Tested on local anvil, read-only. |
 | **Sepolia deployment of v2** | **NOT DONE.** It needs the owner's wallet (see below) |
@@ -64,8 +61,8 @@ Users get USDC from https://faucet.circle.com and WETH by wrapping Sepolia ETH (
 ## Next steps (in order)
 
 1. **Fund the deployer wallet** `pact-deployer` (address `0xb99CBf13D64fea55E9F6bfD9a1Bb6FDE7FCAf96b`):
-   - ~6 Sepolia USDC from https://faucet.circle.com (choose Ethereum Sepolia)
-   - ~0.05 Sepolia ETH
+   - ~8 Sepolia USDC from https://faucet.circle.com (choose Ethereum Sepolia)
+   - ~0.15 Sepolia ETH (seat holders bond the minimum plus 30 days of tax)
 2. **Clean `.env`** so it contains only `SEPOLIA_RPC_URL=...`. It currently also holds some pasted deploy output lines.
 3. **Deploy v2 to Sepolia** from the repo root:
    ```bash
@@ -86,7 +83,8 @@ Users get USDC from https://faucet.circle.com and WETH by wrapping Sepolia ETH (
    - as the owner: approve;
    - push the price out of range with "Testnet tools", then report negligence.
 6. **Host the web app**: deploy `web/` to Vercel. `vercel.json` already routes every path to the app. Set `VITE_RPC_URL` to an RPC URL that is safe to make public.
-7. **Optional:** a 2-minute slash demo (`script/SlashDemo.s.sol`, commands in the README) and a short demo video for the hackathon submission.
+7. **Demo video tip:** run the local story (`anvil`, deploy with `DEMO_CURATOR_KEYS`, `cd web && npm run sync`, `./script/local-demo.sh`, then `VITE_CHAIN_ID=31337 npm run dev`) and record `/league`, then Seat B's vault page.
+8. **Optional:** a 2-minute slash demo (`script/SlashDemo.s.sol`, commands in the README) and a short demo video for the hackathon submission.
 
 ## Commands
 
