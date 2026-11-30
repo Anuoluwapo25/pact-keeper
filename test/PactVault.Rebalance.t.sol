@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {PactBase} from "./utils/PactBase.sol";
+import {PactManager} from "../src/PactManager.sol";
 import {PactVault} from "../src/PactVault.sol";
 
 /// @notice Step 3: rebalance within the mandate; every mandate breach reverts.
@@ -16,7 +17,7 @@ contract RebalanceTest is PactBase {
 
     function _rebalance(int24 lo, int24 hi) internal {
         vm.prank(curator);
-        vault.rebalance(lo, hi);
+        pact.rebalance(lo, hi);
     }
 
     function test_rebalance_happyPath() public {
@@ -41,34 +42,39 @@ contract RebalanceTest is PactBase {
 
     function test_rebalance_onlyCurator() public {
         vm.prank(alice);
-        vm.expectRevert(PactVault.NotCurator.selector);
+        vm.expectRevert(PactManager.NotCurator.selector);
+        pact.rebalance(-240, 240);
+    }
+
+    function test_vaultRebalance_onlyManager() public {
+        vm.prank(curator); // even the curator can't bypass the manager
+        vm.expectRevert(PactVault.NotManager.selector);
         vault.rebalance(-240, 240);
     }
 
     function test_rebalance_tooNarrow_reverts() public {
         vm.prank(curator);
         vm.expectRevert(PactVault.InvalidRange.selector);
-        vault.rebalance(0, 60); // width 60 < 120 minimum
-
+        pact.rebalance(0, 60); // width 60 < 120 minimum
     }
 
     function test_rebalance_tooWide_reverts() public {
         vm.prank(curator);
         vm.expectRevert(PactVault.InvalidRange.selector);
-        vault.rebalance(-1200, 1200); // width 2400 > 1200
+        pact.rebalance(-1200, 1200); // width 2400 > 1200
     }
 
     function test_rebalance_misaligned_reverts() public {
         vm.prank(curator);
         vm.expectRevert(PactVault.InvalidRange.selector);
-        vault.rebalance(-310, 290);
+        pact.rebalance(-310, 290);
     }
 
     function test_rebalance_tooSoon_reverts() public {
         _rebalance(-240, 240);
         vm.prank(curator);
         vm.expectRevert(PactVault.RebalanceTooSoon.selector);
-        vault.rebalance(-300, 300);
+        pact.rebalance(-300, 300);
 
         vm.warp(block.timestamp + INTERVAL);
         _rebalance(-300, 300);
@@ -79,7 +85,7 @@ contract RebalanceTest is PactBase {
         _swap(true, 1e30, -250);
         vm.prank(curator);
         vm.expectPartialRevert(PactVault.PriceDeviationTooHigh.selector);
-        vault.rebalance(-480, 120);
+        pact.rebalance(-480, 120);
 
         // Next block, no swaps yet: the start-of-block price is the current price, so it passes.
         vm.roll(block.number + 1);
@@ -89,6 +95,6 @@ contract RebalanceTest is PactBase {
     function test_rebalance_mustContainCurrentPrice() public {
         vm.prank(curator);
         vm.expectRevert(PactVault.RangeNotContainingPrice.selector);
-        vault.rebalance(600, 1200);
+        pact.rebalance(600, 1200);
     }
 }

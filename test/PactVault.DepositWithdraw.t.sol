@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {PactBase} from "./utils/PactBase.sol";
+import {PactManager} from "../src/PactManager.sol";
 import {PactVault} from "../src/PactVault.sol";
 
 /// @notice Step 2: deposit / withdraw and share accounting.
@@ -12,9 +13,9 @@ contract DepositWithdrawTest is PactBase {
     }
 
     function test_deposit_revertsWithoutBond() public {
-        PactVault fresh = new PactVault(manager, _mandate(), currency0, INIT_LOWER, INIT_UPPER, "x", "x");
+        (PactVault fresh,) = _createVault(key, _config(PactManager.Mode.Autonomous, 0), _one(curator2));
         vm.prank(alice);
-        vm.expectRevert(PactVault.InsufficientBond.selector);
+        vm.expectRevert(PactVault.DepositsClosed.selector);
         fresh.deposit(1e18, 1e18);
     }
 

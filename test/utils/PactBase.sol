@@ -18,19 +18,28 @@ import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
 import {PactHook} from "../../src/PactHook.sol";
 import {PactVault} from "../../src/PactVault.sol";
-import {Mandate} from "../../src/interfaces/IPactVault.sol";
+import {PactManager} from "../../src/PactManager.sol";
+import {PactFactory} from "../../src/PactFactory.sol";
+import {CuratorRegistry} from "../../src/CuratorRegistry.sol";
 
-/// @notice Shared setup: PoolManager + routers (v4-core Deployers), mined PactHook, pool at 1:1,
-///         PactVault with a test mandate, and funded users.
+/// @notice Shared setup: PoolManager + routers (v4-core Deployers), CuratorRegistry, PactFactory, a PactHook mined
+///         with the factory as registrar, a pool at 1:1, and a vault created through the factory in Autonomous
+///         mode with one curator (the v1 behaviour), plus funded users.
+/// @dev `manager` is v4-core's PoolManager (from Deployers); the Pact manager of `vault` is `pact`.
 abstract contract PactBase is Test, Deployers {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for *;
 
     PactHook hook;
     PactVault vault;
+    PactManager pact;
+    PactFactory factory;
+    CuratorRegistry registry;
     PoolId poolId;
 
     address curator = makeAddr("curator");
+    address curator2 = makeAddr("curator2");
+    address curator3 = makeAddr("curator3");
     address alice = makeAddr("alice");
     address bob = makeAddr("bob");
     address reporter = makeAddr("reporter");
@@ -45,6 +54,8 @@ abstract contract PactBase is Test, Deployers {
     uint256 constant MIN_BOND = 10e18;
     uint16 constant SLASH_BPS = 5000; // 50%
     uint16 constant BOUNTY_BPS = 1000; // 10% of the slash
+    uint32 constant TTL = 1 hours;
+    uint32 constant CHANGE_DELAY = 2 days;
     int24 constant INIT_LOWER = -300;
     int24 constant INIT_UPPER = 300;
 
@@ -58,46 +69,115 @@ abstract contract PactBase is Test, Deployers {
             Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
                 | Hooks.AFTER_SWAP_FLAG
         );
-        bytes memory args = abi.encode(manager, address(this));
+        registry = new CuratorRegistry();
+        factory = new PactFactory(manager, registry, address(new PactManager()));
+        registry.setFactory(address(factory));
+        bytes memory args = abi.encode(manager, address(factory));
         (, bytes32 salt) = HookMiner.find(address(this), flags, type(PactHook).creationCode, args);
-        hook = new PactHook{salt: salt}(manager, address(this));
+        hook = new PactHook{salt: salt}(manager, address(factory));
+        factory.setHook(hook);
 
         (key, poolId) = initPool(currency0, currency1, IHooks(address(hook)), 3000, SQRT_PRICE_1_1);
 
-        vault = new PactVault(manager, _mandate(), currency0, INIT_LOWER, INIT_UPPER, "Pact LP", "PACT");
-        hook.registerVault(key, address(vault));
+        address[3] memory curators = [curator, curator2, curator3];
+        for (uint256 i; i < curators.length; ++i) {
+            vm.prank(curators[i]);
+            registry.register(string.concat("Curator ", vm.toString(i + 1)), "ipfs://profile");
+        }
 
-        address[4] memory users = [curator, alice, bob, reporter];
+        (vault, pact) = _createVault(key, _config(PactManager.Mode.Autonomous, 0), _one(curator));
+
+        address[6] memory users = [curator, curator2, curator3, alice, bob, reporter];
         for (uint256 i; i < users.length; ++i) {
             MockERC20(Currency.unwrap(currency0)).transfer(users[i], USER_FUNDS);
             MockERC20(Currency.unwrap(currency1)).transfer(users[i], USER_FUNDS);
-            vm.startPrank(users[i]);
-            MockERC20(Currency.unwrap(currency0)).approve(address(vault), type(uint256).max);
-            MockERC20(Currency.unwrap(currency1)).approve(address(vault), type(uint256).max);
-            vm.stopPrank();
         }
     }
 
-    function _mandate() internal view returns (Mandate memory) {
-        return Mandate({
-            poolKey: key,
-            curator: curator,
+    function _config(PactManager.Mode mode, uint8 threshold) internal pure returns (PactManager.Config memory) {
+        return PactManager.Config({
+            mode: mode,
+            threshold: threshold,
+            proposalTtl: mode == PactManager.Mode.Autonomous ? 0 : TTL,
+            changeDelay: CHANGE_DELAY,
+            minBond: MIN_BOND,
+            slashBps: SLASH_BPS,
+            reporterBountyBps: BOUNTY_BPS,
+            bondIsCurrency0: true,
+            seatTaxBpsPerDay: 0
+        });
+    }
+
+    function _params(PoolKey memory k, PactManager.Config memory cfg, address[] memory curators)
+        internal
+        pure
+        returns (PactFactory.CreateParams memory)
+    {
+        return PactFactory.CreateParams({
+            key: k,
             minWidthTicks: MIN_WIDTH,
             maxWidthTicks: MAX_WIDTH,
             minRebalanceInterval: INTERVAL,
             maxPriceDeviationBps: MAX_DEV_BPS,
             maxOutOfRangeDuration: MAX_OOR,
-            minBond: MIN_BOND,
-            slashBps: SLASH_BPS,
-            reporterBountyBps: BOUNTY_BPS
+            initialTickLower: INIT_LOWER,
+            initialTickUpper: INIT_UPPER,
+            management: cfg,
+            curators: curators,
+            name: "Pact LP",
+            symbol: "PACT"
         });
+    }
+
+    /// @dev Creates a vault through the factory. The test contract is the vault owner.
+    function _createVault(PoolKey memory k, PactManager.Config memory cfg, address[] memory curators)
+        internal
+        returns (PactVault v, PactManager m)
+    {
+        (address va, address ma) = factory.createVault(_params(k, cfg, curators));
+        v = PactVault(va);
+        m = PactManager(ma);
+        address[6] memory users = [curator, curator2, curator3, alice, bob, reporter];
+        for (uint256 i; i < users.length; ++i) {
+            vm.startPrank(users[i]);
+            MockERC20(Currency.unwrap(currency0)).approve(va, type(uint256).max);
+            MockERC20(Currency.unwrap(currency1)).approve(va, type(uint256).max);
+            MockERC20(Currency.unwrap(currency0)).approve(ma, type(uint256).max);
+            vm.stopPrank();
+        }
+    }
+
+    function _one(address a) internal pure returns (address[] memory l) {
+        l = new address[](1);
+        l[0] = a;
+    }
+
+    function _three(address a, address b, address c) internal pure returns (address[] memory l) {
+        l = new address[](3);
+        (l[0], l[1], l[2]) = (a, b, c);
     }
 
     // ---------------------------------------------------------------- helpers
 
     function _postBond(uint256 amount) internal {
-        vm.prank(curator);
-        vault.postBond(amount);
+        _postBond(pact, curator, amount);
+    }
+
+    function _postBond(PactManager m, address who, uint256 amount) internal {
+        vm.prank(who);
+        m.postBond(amount);
+    }
+
+    function _bond() internal view returns (uint256) {
+        return pact.curatorInfo(curator).bond;
+    }
+
+    function _suspended() internal view returns (bool) {
+        return pact.curatorInfo(curator).suspended;
+    }
+
+    function _oor() internal view returns (uint256) {
+        return hook.outOfRangeSince(address(vault));
     }
 
     function _deposit(address user, uint256 a0, uint256 a1) internal returns (uint256 shares) {

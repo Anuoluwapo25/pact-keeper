@@ -15,12 +15,14 @@ import {PoolModifyLiquidityTest} from "@uniswap/v4-core/src/test/PoolModifyLiqui
 
 import {PactBase} from "./utils/PactBase.sol";
 import {PactVault} from "../src/PactVault.sol";
+import {PactManager} from "../src/PactManager.sol";
 
 /// @dev Drives random sequences of LP, trader, curator, reporter and attacker actions.
 contract Handler is Test {
     using StateLibrary for IPoolManager;
 
     PactVault vault;
+    PactManager pact;
     IPoolManager manager;
     PoolSwapTest swapRouter;
     PoolModifyLiquidityTest lpRouter;
@@ -30,7 +32,7 @@ contract Handler is Test {
     address[2] lps;
 
     bool public withdrawFailed;
-    uint256 public foreignLiquidityAdds; // successful non-vault liquidity changes
+    uint256 public vaultPositionTouched; // outside actions that changed the vault's position
     uint256 public rebalancesWhileSuspended;
     uint256 public curatorBondIn;
     uint256 public curatorBondOut;
@@ -41,6 +43,7 @@ contract Handler is Test {
 
     constructor(
         PactVault v,
+        PactManager pm,
         IPoolManager m,
         PoolSwapTest s,
         PoolModifyLiquidityTest l,
@@ -51,6 +54,7 @@ contract Handler is Test {
         address b
     ) {
         vault = v;
+        pact = pm;
         manager = m;
         swapRouter = s;
         lpRouter = l;
@@ -80,8 +84,7 @@ contract Handler is Test {
         vm.prank(lp);
         try vault.withdraw(shares) {
             nWithdraws++;
-        }
-        catch {
+        } catch {
             withdrawFailed = true;
         }
     }
@@ -95,15 +98,16 @@ contract Handler is Test {
             SwapParams(zeroForOne, -int256(bound(amount, 1e9, 1e21)), TickMath.getSqrtPriceAtTick(t)),
             PoolSwapTest.TestSettings(false, false),
             ""
-        ) {} catch {}
+        ) {}
+            catch {}
     }
 
     function rebalance(int256 lower, int256 width) external {
         int24 lo = int24(bound(lower, -30, 30)) * 60;
         int24 w = int24(bound(width, 1, 30)) * 60; // includes out-of-mandate widths
-        bool suspended = vault.curatorSuspended();
+        bool suspended = pact.curatorInfo(curator).suspended;
         vm.prank(curator);
-        try vault.rebalance(lo, lo + w) {
+        try pact.rebalance(lo, lo + w) {
             nRebalances++;
             if (suspended) rebalancesWhileSuspended++;
         } catch {}
@@ -113,29 +117,33 @@ contract Handler is Test {
         amount = bound(amount, 1, 100e18);
         vm.startPrank(curator);
         if (withdrawIt) {
-            try vault.requestBondWithdrawal(amount) {} catch {}
-            uint256 before = MockERC20(Currency.unwrap(vault.bondCurrency())).balanceOf(curator);
-            try vault.executeBondWithdrawal() {
-                curatorBondOut += MockERC20(Currency.unwrap(vault.bondCurrency())).balanceOf(curator) - before;
+            try pact.requestBondWithdrawal(amount) {} catch {}
+            uint256 before = pact.bondToken().balanceOf(curator);
+            try pact.executeBondWithdrawal() {
+                curatorBondOut += pact.bondToken().balanceOf(curator) - before;
             } catch {}
         } else {
-            vault.postBond(amount);
-            curatorBondIn += amount;
+            try pact.postBond(amount) {
+                curatorBondIn += amount;
+            } catch {}
         }
         vm.stopPrank();
     }
 
     function slash() external {
-        try vault.slashForNegligence() {
+        try pact.slash(curator) {
             nSlashes++;
         } catch {}
     }
 
     /// @dev Attacker tries to add or remove liquidity directly. Must always fail.
-    function attackerModifyLiquidity(int256 delta) external {
-        try lpRouter.modifyLiquidity(key, ModifyLiquidityParams(-600, 600, bound(delta, -1e18, 1e18), 0), "") {
-            foreignLiquidityAdds++;
-        } catch {}
+    /// @dev An outside LP adds or removes liquidity, including at the vault's own range. Pact pools are open, but
+    ///      this must never change the vault's position.
+    function attackerModifyLiquidity(int256 delta, bool atVaultRange) external {
+        (int24 lo, int24 hi) = atVaultRange ? vault.activeRange() : (int24(-600), int24(600));
+        uint128 before = vault.positionLiquidity();
+        try lpRouter.modifyLiquidity(key, ModifyLiquidityParams(lo, hi, bound(delta, -1e18, 1e18), 0), "") {} catch {}
+        if (vault.positionLiquidity() != before) vaultPositionTouched++;
     }
 
     function passTime(uint256 secs) external {
@@ -147,14 +155,26 @@ contract Handler is Test {
 /// @notice Stateful invariants from the brief.
 contract PactInvariantsTest is PactBase {
     Handler handler;
+    /// @dev A second vault in the same pool that the handler never touches: proves isolation.
+    PactVault other;
+    uint128 otherLiquidity;
+    uint256 otherIdle0;
+    uint256 otherIdle1;
 
     function setUp() public override {
         super.setUp();
         _postBond(MIN_BOND);
         _deposit(alice, 100e18, 100e18);
-        handler = new Handler(
-            vault, manager, swapRouter, modifyLiquidityRouter, key, poolId, curator, alice, bob
-        );
+
+        PactManager otherManager;
+        (other, otherManager) = _createVault(key, _config(PactManager.Mode.Autonomous, 0), _one(curator2));
+        _postBond(otherManager, curator2, MIN_BOND);
+        vm.prank(bob);
+        other.deposit(50e18, 50e18);
+        otherLiquidity = other.positionLiquidity();
+        (otherIdle0, otherIdle1) = (other.idle0(), other.idle1());
+
+        handler = new Handler(vault, pact, manager, swapRouter, modifyLiquidityRouter, key, poolId, curator, alice, bob);
         MockERC20(Currency.unwrap(currency0)).transfer(address(handler), 1e27);
         MockERC20(Currency.unwrap(currency1)).transfer(address(handler), 1e27);
         targetContract(address(handler));
@@ -168,8 +188,8 @@ contract PactInvariantsTest is PactBase {
 
     /// forge-config: default.invariant.runs = 64
     /// forge-config: default.invariant.depth = 40
-    function invariant_onlyVaultChangesLiquidity() public view {
-        assertEq(handler.foreignLiquidityAdds(), 0);
+    function invariant_outsideLPsCantTouchVaultPosition() public view {
+        assertEq(handler.vaultPositionTouched(), 0);
     }
 
     /// forge-config: default.invariant.runs = 64
@@ -191,13 +211,22 @@ contract PactInvariantsTest is PactBase {
         assertLe(handler.curatorBondOut(), handler.curatorBondIn() + MIN_BOND);
     }
 
-    /// @notice The vault always holds the tokens its accounting says it owes (idle + bond).
+    /// @notice The vault holds its idle balances and the manager holds the bonds it records.
     /// forge-config: default.invariant.runs = 64
     /// forge-config: default.invariant.depth = 40
     function invariant_solvent() public view {
-        uint256 bond0 = vault.bondIsCurrency0() ? vault.bond() : 0;
-        uint256 bond1 = vault.bondIsCurrency0() ? 0 : vault.bond();
-        assertGe(_bal(currency0, address(vault)), vault.idle0() + bond0);
-        assertGe(_bal(currency1, address(vault)), vault.idle1() + bond1);
+        assertGe(_bal(currency0, address(vault)), vault.idle0());
+        assertGe(_bal(currency1, address(vault)), vault.idle1());
+        assertGe(_bal(currency0, address(pact)), pact.curatorInfo(curator).bond);
+    }
+
+    /// @notice Nothing done to one vault (deposits, withdrawals, rebalances, slashes) changes another vault's
+    ///         position or idle balances in the same pool.
+    /// forge-config: default.invariant.runs = 64
+    /// forge-config: default.invariant.depth = 40
+    function invariant_vaultsAreIsolated() public view {
+        assertEq(other.positionLiquidity(), otherLiquidity);
+        assertEq(other.idle0(), otherIdle0);
+        assertEq(other.idle1(), otherIdle1);
     }
 }

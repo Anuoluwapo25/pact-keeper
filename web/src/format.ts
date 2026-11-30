@@ -1,8 +1,4 @@
-import { formatUnits } from 'viem'
-
 // ---------------------------------------------------------------- formatting
-
-export const priceAt = (tick: number) => 1.0001 ** tick
 
 /** Human number with sensible precision: 1,234.5 · 12.34 · 0.001234 */
 export function fmtNum(n: number, maxSig = 4): string {
@@ -15,8 +11,6 @@ export function fmtNum(n: number, maxSig = 4): string {
   return n.toLocaleString('en-US', { maximumSignificantDigits: maxSig })
 }
 
-export const toNum = (x: bigint) => Number(formatUnits(x, 18))
-export const fmtToken = (x: bigint) => fmtNum(toNum(x))
 export const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`
 
 export function fmtDuration(s: number): string {
