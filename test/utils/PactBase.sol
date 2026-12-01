@@ -51,6 +51,10 @@ abstract contract PactBase is Test, Deployers {
     uint32 constant INTERVAL = 1 hours;
     uint16 constant MAX_DEV_BPS = 100; // 1%
     uint32 constant MAX_OOR = 1 days;
+    // Rebalance funding rules, off by default so the base suite tests the no-swap vault.
+    uint16 constant SWAP_SLIPPAGE_BPS = 0;
+    uint16 constant MIN_DEPLOYED_BPS = 0;
+    uint16 constant MAX_EXPOSURE_BPS = 10_000;
     uint256 constant MIN_BOND = 10e18;
     uint16 constant SLASH_BPS = 5000; // 50%
     uint16 constant BOUNTY_BPS = 1000; // 10% of the slash
@@ -117,6 +121,9 @@ abstract contract PactBase is Test, Deployers {
             minRebalanceInterval: INTERVAL,
             maxPriceDeviationBps: MAX_DEV_BPS,
             maxOutOfRangeDuration: MAX_OOR,
+            maxSwapSlippageBps: SWAP_SLIPPAGE_BPS,
+            minDeployedBps: MIN_DEPLOYED_BPS,
+            maxExposureBps: MAX_EXPOSURE_BPS,
             initialTickLower: INIT_LOWER,
             initialTickUpper: INIT_UPPER,
             management: cfg,

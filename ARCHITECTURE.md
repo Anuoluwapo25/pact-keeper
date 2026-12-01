@@ -141,7 +141,7 @@ The swapper must already be inside its own `unlock` (`onlyWhenUnlocked`). `PoolM
   - the cooldown has passed;
   - the in-block price deviation is within the limit.
 
-  It then collects fees, removes all liquidity, switches the range, calls `hook.onRangeChanged`, re-adds as much liquidity as the idle balances allow, and increments `rebalanceCount`, which proposals use as their epoch. The vault never swaps: what the balances can't fund in the new range stays idle (see Known limitations).
+  It then collects fees and removes all liquidity. If `maxSwapSlippageBps` is set, it swaps toward the token mix the new range needs for `maxExposureBps` of the vault's value; the swap's price limit is `maxSwapSlippageBps` from the current price, clamped inside the new range, so it fills partially rather than move the price further. It then switches the range, calls `hook.onRangeChanged`, adds as much liquidity as the idle balances fund up to `maxExposureBps` of the vault's value, reverts with `DeploymentTooLow` if that is under `minDeployedBps` (vaults with no LPs are exempt), and increments `rebalanceCount`, which proposals use as their epoch. What isn't deployed stays idle and still counts toward share value.
 - **`receiveSlash(amount, inCurrency0)`** can only be called by the manager. It pulls tokens with `transferFrom` and adds them to idle, which raises every share's value.
 
 ## PactVault: fee record
@@ -428,7 +428,7 @@ sequenceDiagram
 ```
 Source: `PactVault.rebalance`, `PactVault.checkRange`, `PactVault.priceDeviationBps`, `PactVault.unlockCallback`, `PactVault._rebalance`, `PactVault._collectFees`, `PactVault._modify`, `PactVault._settle`, `PactHook.getStartOfBlockPrice`, `PactHook.onRangeChanged`, `PactHook._beforeAddLiquidity`.
 
-The vault never swaps: `newLiquidity` is what `idle0` and `idle1` can fund in the new range, and the rest stays idle. A pruned vault cannot rebalance, because `onRangeChanged` reverts with `NotVault` once the hook no longer tracks it.
+Between removing and adding liquidity the vault may swap once (`_swapForRange`, emitting `RebalanceSwap`); the hook's swap callbacks run as for any swap and still see the old range, because the range switches afterwards. `newLiquidity` is what `idle0` and `idle1` fund in the new range, capped at `maxExposureBps` of the vault's value and at least `minDeployedBps` of it. A pruned vault cannot rebalance, because `onRangeChanged` reverts with `NotVault` once the hook no longer tracks it.
 
 ## Security notes
 
@@ -450,8 +450,10 @@ The vault never swaps: `newLiquidity` is what `idle0` and `idle1` can fund in th
 | Vault slots in a pool filled by griefers | Partial: cap of 8, factory-only registration, and pruning of vaults that never received a deposit. A vault holding dust can't be pruned; the workaround is a pool with another fee tier. |
 | Unfair slashing | Each curator's window restarts on any valid action. Removed curators are liable only for their own tenure. Slashing only ever covers time out of range. The mandate requires `minRebalanceInterval < maxOutOfRangeDuration`. |
 | Owner abuse | The owner can't touch the mandate or funds, and can't evict a seat holder. Elsewhere curator changes wait `changeDelay`, which the creator chooses (it can be zero). Withdrawals are always open. |
+| A rebalance's swap sandwiched | The swap's price limit is `maxSwapSlippageBps` from the pre-swap price, and the rebalance already requires the price to be within `maxPriceDeviationBps` of the start-of-block price, so the loss on the swapped amount is bounded by those two limits plus the pool fee. |
+| A rebalance that looks active while the money sits idle | `minDeployedBps`: the rebalance reverts unless that share of the vault's value is in the new position. |
 | In-block price manipulation | The start-of-block price check on rebalances. Moving the pool price into a vault's range to restart its clock, and manipulation across blocks, are known limitations (`IPriceOracle` placeholder). |
 | Reentrancy | Every function that moves the pool's tokens or unlocks the PoolManager runs under `nonReentrant`: the vault's `deposit` (after settling tax), `withdraw`, `rebalance`, `collectFees` and `receiveSlash`, and the manager's `postBond`, `executeBondWithdrawal`, `rebalance`, `execute`, `slash`, `buySeat`, `setSeatPrice` and `settleSeatTax`. The manager's other functions transfer nothing and call only the vault, the hook and the registry. `postBond`, `buySeat` and the vault's deposit call a token before they finish updating state, under the lock. `deposit` settles seat tax before taking its own lock, because the settlement pays in through `receiveSlash`. Pool settlement nets to zero or `unlock` reverts. |
 | Token compatibility | Standard ERC20 only. Idle balances are tracked explicitly (not `balanceOf`), so tokens sent directly to the vault can't change share prices. |
 
-Known limitations: not audited. The vault never swaps, so a rebalance after the price has fully left the range can deploy little or nothing while still clearing the clock. The clock reads the pool's own price. Vault governance is owner-based rather than a vote weighted by LP shares. Each curator can be slashed once per vault until re-added. There is one position per vault. The registry stores counts, not returns. The README lists the rest.
+Known limitations: not audited. A rebalance's swap needs liquidity near the price, so in a pool held only by out-of-range vaults a vault with a deployment minimum can't recover until other liquidity arrives. The clock reads the pool's own price. Vault governance is owner-based rather than a vote weighted by LP shares. Each curator can be slashed once per vault until re-added. There is one position per vault. The registry stores counts, not returns. The README lists the rest.

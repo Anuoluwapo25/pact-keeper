@@ -17,9 +17,9 @@ type PoolOption = { key: PoolKey; symbols: [string, string]; tick?: number; exis
 const STEPS = ['Pool', 'Rules', 'Management', 'Bonds', 'Review'] as const
 
 const PRESETS = {
-  tight: { label: 'Tight', desc: 'Narrow ranges, frequent care. More fees while in range, more work for curators.', minW: 120, maxW: 600, interval: 1, dev: 100, oor: 12 },
-  balanced: { label: 'Balanced', desc: 'A sensible default for most pairs.', minW: 240, maxW: 1200, interval: 4, dev: 100, oor: 24 },
-  wide: { label: 'Wide', desc: 'Wide ranges, rare rebalances. Fewer fees, fewer moving parts.', minW: 600, maxW: 2400, interval: 12, dev: 200, oor: 72 },
+  tight: { label: 'Tight', desc: 'Narrow ranges, frequent care. More fees while in range, more work for curators.', minW: 120, maxW: 600, interval: 1, dev: 100, oor: 12, slip: 100, minDep: 8000, exp: 10000 },
+  balanced: { label: 'Balanced', desc: 'A sensible default for most pairs.', minW: 240, maxW: 1200, interval: 4, dev: 100, oor: 24, slip: 200, minDep: 8000, exp: 10000 },
+  wide: { label: 'Wide', desc: 'Wide ranges, rare rebalances. Fewer fees, fewer moving parts.', minW: 600, maxW: 2400, interval: 12, dev: 200, oor: 72, slip: 300, minDep: 6000, exp: 10000 },
 } as const
 
 const FEE_TIERS = [
@@ -80,6 +80,9 @@ export default function CreateVault() {
   const [intervalH, setIntervalH] = useState(4)
   const [devBps, setDevBps] = useState(100)
   const [oorH, setOorH] = useState(24)
+  const [slipBps, setSlipBps] = useState(200)
+  const [minDepPct, setMinDepPct] = useState(80)
+  const [expPct, setExpPct] = useState(100)
   const applyPreset = (p: keyof typeof PRESETS) => {
     const x = PRESETS[p]
     setPreset(p)
@@ -88,6 +91,9 @@ export default function CreateVault() {
     setIntervalH(x.interval)
     setDevBps(x.dev)
     setOorH(x.oor)
+    setSlipBps(x.slip)
+    setMinDepPct(x.minDep / 100)
+    setExpPct(x.exp / 100)
   }
   const sp = tier.spacing
   const initWidth = Math.min(maxW, Math.max(minW, Math.round(Math.max(minW, 600) / (2 * sp)) * 2 * sp))
@@ -123,6 +129,9 @@ export default function CreateVault() {
     { ok: devBps > 0 && devBps <= 10000, text: 'Price-move limit between 0.01% and 100%' },
     { ok: oorH > 0, text: 'Out-of-range limit is set' },
     { ok: Math.round(intervalH * 3600) < Math.round(oorH * 3600), text: 'Wait between rebalances is shorter than the out-of-range limit' },
+    { ok: slipBps >= 0 && slipBps <= 10000, text: 'Swap price limit between 0% (never swap) and 100%' },
+    { ok: expPct > 0 && expPct <= 100, text: 'Maximum exposure above 0% and at most 100%' },
+    { ok: minDepPct >= 0 && minDepPct <= expPct, text: 'Minimum deployed is not above the maximum exposure' },
   ]
   const mgmtChecks = [
     { ok: mode !== 0 || picked.length === 1, text: 'Autonomous: exactly one curator' },
@@ -180,6 +189,9 @@ export default function CreateVault() {
           minRebalanceInterval: Math.round(intervalH * 3600),
           maxPriceDeviationBps: devBps,
           maxOutOfRangeDuration: Math.round(oorH * 3600),
+          maxSwapSlippageBps: slipBps,
+          minDeployedBps: Math.round(minDepPct * 100),
+          maxExposureBps: Math.round(expPct * 100),
           initialTickLower: initLower,
           initialTickUpper: initUpper,
           management: {
@@ -286,6 +298,9 @@ export default function CreateVault() {
                 <NumField label="Wait between rebalances" suffix="hours" value={intervalH} step={0.25} onChange={(n) => { setIntervalH(n); setPreset('custom') }} hint="Stops curators from churning the position" />
                 <NumField label="Max price move within a block" suffix="bps" value={devBps} onChange={(n) => { setDevBps(n); setPreset('custom') }} hint={`${(devBps / 100).toFixed(2)}%. Blocks rebalancing into a manipulated price.`} />
                 <NumField label="Out-of-range limit" suffix="hours" value={oorH} step={0.5} onChange={(n) => { setOorH(n); setPreset('custom') }} hint="After this, curators who did nothing can be slashed" />
+                <NumField label="Max price move of a rebalance swap" suffix="bps" value={slipBps} onChange={(n) => { setSlipBps(n); setPreset('custom') }} hint={slipBps === 0 ? 'The vault never swaps' : `${(slipBps / 100).toFixed(2)}%, plus the pool fee. Lets a rebalance buy the token its new range needs.`} />
+                <NumField label="Minimum deployed" suffix="%" value={minDepPct} onChange={(n) => { setMinDepPct(n); setPreset('custom') }} hint="A rebalance must put at least this much of the vault to work, so a manager can't look active while the money sits idle" />
+                <NumField label="Maximum exposure" suffix="%" value={expPct} onChange={(n) => { setExpPct(n); setPreset('custom') }} hint="A rebalance may put at most this much of the vault into the position; the rest stays as a reserve" />
               </div>
               <ul className="checks">{ruleChecks.map((c) => <Check key={c.text} ok={c.ok}>{c.text}</Check>)}</ul>
               {market && <p className="fine">Starting range: {fmtPrice(market.range(initLower, initUpper)[0])} – {fmtPrice(market.range(initLower, initUpper)[1])} {market.quote} per {market.base}, centred on the current price.</p>}
@@ -398,6 +413,7 @@ export default function CreateVault() {
                 <Review title="Rules">
                   <span>Range {minW}–{maxW} ticks · rebalance at most every {fmtDuration(intervalH * 3600)}</span>
                   <span>Price-move limit {(devBps / 100).toFixed(2)}% · out-of-range limit {fmtDuration(oorH * 3600)}</span>
+                  <span>{slipBps === 0 ? 'Never swaps' : `Swaps move the price at most ${(slipBps / 100).toFixed(2)}%`} · deploys {minDepPct}–{expPct}% of the vault</span>
                 </Review>
                 <Review title="Management">
                   <span>{MODE_NAME[mode]}{seatBps ? `, open seat with ${taxPct}% daily tax to LPs` : ''}{mode === 2 ? `, ${threshold} approval${threshold === 1 ? '' : 's'} from other curators` : mode === 1 ? ', you approve every move' : ''}</span>

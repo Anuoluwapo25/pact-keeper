@@ -12,6 +12,9 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
+import {PoolModifyLiquidityTest} from "@uniswap/v4-core/src/test/PoolModifyLiquidityTest.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
 import {PactHook} from "../src/PactHook.sol";
@@ -146,6 +149,32 @@ contract DeployPact is Script {
         factory.initializePool(key, TickMath.getSqrtPriceAtTick(centre));
 
         registry.register("Pact Labs", "Demo curator run by the Pact team. Tight ranges around the current price.");
+        if (local) _outsideLiquidity();
+    }
+
+    /// @dev Local chain only: an ordinary LP outside Pact, about $1M across ±3000 ticks of the starting price, as a
+    ///      real pool would have. Vault rebalances swap against it; without it, a pool holding only out-of-range
+    ///      vaults has nobody to trade with and the vaults' minimum-deployment rule rejects every recovery.
+    function _outsideLiquidity() internal {
+        PoolModifyLiquidityTest lp = new PoolModifyLiquidityTest(poolManager);
+        usdc.mint(me, 1_000_000e6);
+        weth.mint(me, 1_000_000e6 * 1e12 / ethPrice);
+        usdc.approve(address(lp), type(uint256).max);
+        weth.approve(address(lp), type(uint256).max);
+        int24 lo = centre - 3000;
+        int24 hi = centre + 3000;
+        bool usdcIs0 = address(usdc) < address(weth);
+        (uint256 a0, uint256 a1) = usdcIs0
+            ? (uint256(500_000e6), 500_000e6 * 1e12 / ethPrice)
+            : (500_000e6 * 1e12 / ethPrice, uint256(500_000e6));
+        uint128 liquidity = LiquidityAmounts.getLiquidityForAmounts(
+            TickMath.getSqrtPriceAtTick(centre),
+            TickMath.getSqrtPriceAtTick(lo),
+            TickMath.getSqrtPriceAtTick(hi),
+            a0,
+            a1
+        );
+        lp.modifyLiquidity(key, ModifyLiquidityParams(lo, hi, int256(uint256(liquidity)), bytes32(0)), "");
     }
 
     // ------------------------------------------------------------------ demo vaults
@@ -313,6 +342,9 @@ contract DeployPact is Script {
             minRebalanceInterval: 1 hours,
             maxPriceDeviationBps: 100,
             maxOutOfRangeDuration: 1 days,
+            maxSwapSlippageBps: 200, // a rebalance may swap, moving the price at most 2%
+            minDeployedBps: 8000, // and must put at least 80% of the vault's value to work
+            maxExposureBps: 10_000,
             initialTickLower: centre - HALF_RANGE,
             initialTickUpper: centre + HALF_RANGE,
             management: cfg,

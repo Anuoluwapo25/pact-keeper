@@ -13,7 +13,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
-import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
@@ -73,6 +73,15 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     uint32 public immutable minRebalanceInterval;
     uint16 public immutable maxPriceDeviationBps;
     uint32 public immutable maxOutOfRangeDuration;
+    /// @notice How far a rebalance's own swap may move the pool price, in bps of price (the pool fee comes on top).
+    ///         0 means the vault never swaps: tokens that don't fit the new range stay idle.
+    uint16 public immutable maxSwapSlippageBps;
+    /// @notice Smallest share of the vault's value, in bps, a rebalance must put into the new position. Stops a
+    ///         rebalance from looking active (the hook sees an in-range position) while the vault's money sits idle.
+    uint16 public immutable minDeployedBps;
+    /// @notice Largest share of the vault's value, in bps, a rebalance may put into the position. The rest stays
+    ///         idle as a reserve.
+    uint16 public immutable maxExposureBps;
     /// @notice When the vault was deployed. Used with `feesEarned0/1` to compute its fee yield.
     uint64 public immutable createdAt;
 
@@ -109,6 +118,7 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     error RangeNotContainingPrice();
     error RebalanceTooSoon();
     error PriceDeviationTooHigh(uint256 deviationBps);
+    error DeploymentTooLow(uint256 deployedBps);
     error ZeroAmount();
     error DepositTooSmall();
     error EmptyVault();
@@ -121,6 +131,8 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     event Deposit(address indexed owner, uint256 shares, uint256 amount0, uint256 amount1);
     event Withdraw(address indexed owner, uint256 shares, uint256 amount0, uint256 amount1);
     event Rebalance(int24 oldTickLower, int24 oldTickUpper, int24 newTickLower, int24 newTickUpper, uint128 liquidity);
+    /// @notice The swap a rebalance made to fund its new range: `amountIn` of one token for `amountOut` of the other.
+    event RebalanceSwap(bool zeroForOne, uint256 amountIn, uint256 amountOut);
     event FeesCollected(uint256 fees0, uint256 fees1);
     event SlashReceived(uint256 amount, bool inCurrency0);
 
@@ -145,7 +157,8 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         if (
             m.manager == address(0) || m.minWidthTicks <= 0 || m.minWidthTicks > m.maxWidthTicks
                 || m.maxPriceDeviationBps > BPS || m.minRebalanceInterval >= m.maxOutOfRangeDuration
-                || m.poolKey.currency0.isAddressZero() // ERC20 pools only
+                || m.maxSwapSlippageBps > BPS || m.maxExposureBps == 0 || m.maxExposureBps > BPS
+                || m.minDeployedBps > m.maxExposureBps || m.poolKey.currency0.isAddressZero() // ERC20 pools only
         ) revert InvalidMandate();
 
         poolManager = _poolManager;
@@ -162,6 +175,9 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         minRebalanceInterval = m.minRebalanceInterval;
         maxPriceDeviationBps = m.maxPriceDeviationBps;
         maxOutOfRangeDuration = m.maxOutOfRangeDuration;
+        maxSwapSlippageBps = m.maxSwapSlippageBps;
+        minDeployedBps = m.minDeployedBps;
+        maxExposureBps = m.maxExposureBps;
         createdAt = uint64(block.timestamp);
 
         _checkRangeShape(initialTickLower, initialTickUpper, m.poolKey.tickSpacing, m.minWidthTicks, m.maxWidthTicks);
@@ -237,10 +253,13 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     // Manager functions
     // ------------------------------------------------------------------
 
-    /// @notice Moves the whole position to [newTickLower, newTickUpper). No swap happens: tokens that don't fit
-    ///         the new range stay idle and still count toward share value.
-    /// @dev Mandate checks: width and tick alignment, minimum interval, in-block price deviation, and the
-    ///      new range must contain the current tick. They run here, at execution, however many parties approved.
+    /// @notice Moves the position to [newTickLower, newTickUpper). If the mandate allows swaps, the vault first swaps
+    ///         toward the token mix the new range needs, moving the price at most `maxSwapSlippageBps` and never out
+    ///         of the new range. It then deploys up to `maxExposureBps` of its value; the rest stays idle and still
+    ///         counts toward share value.
+    /// @dev Mandate checks: width and tick alignment, minimum interval, in-block price deviation, the new range
+    ///      must contain the current tick, and at least `minDeployedBps` of the vault's value must end up in the
+    ///      position. They run here, at execution, however many parties approved.
     function rebalance(int24 newTickLower, int24 newTickUpper) external nonReentrant onlyManager {
         checkRange(newTickLower, newTickUpper);
         if (lastRebalance != 0 && block.timestamp < lastRebalance + minRebalanceInterval) revert RebalanceTooSoon();
@@ -368,21 +387,22 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
             idle1 += uint256(uint128(d.amount1()));
         }
 
-        // 2. Switch range before adding: the hook checks adds against the range it has stored for this vault,
+        // 2. Swap toward the token mix the new range needs, within the mandate's slippage limit. This runs before
+        //    the range switch, so the hook's swap callback still sees the old range.
+        if (maxSwapSlippageBps != 0) {
+            BalanceDelta d = _swapForRange(newLower, newUpper);
+            net0 += d.amount0();
+            net1 += d.amount1();
+        }
+
+        // 3. Switch range before adding: the hook checks adds against the range it has stored for this vault,
         //    and restarts the vault's out-of-range clock for the new range.
         tickLower = newLower;
         tickUpper = newUpper;
         IPactHook(address(hooks)).onRangeChanged(newLower, newUpper);
 
-        // 3. Add as much liquidity as the idle balances allow; leftovers stay idle.
-        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(_poolId);
-        uint128 newLiquidity = LiquidityAmounts.getLiquidityForAmounts(
-            sqrtPriceX96,
-            TickMath.getSqrtPriceAtTick(newLower),
-            TickMath.getSqrtPriceAtTick(newUpper),
-            _sub1(idle0),
-            _sub1(idle1)
-        );
+        // 4. Add as much liquidity as the idle balances and the exposure cap allow; leftovers stay idle.
+        uint128 newLiquidity = _liquidityToDeploy(newLower, newUpper);
         if (newLiquidity > 0) {
             BalanceDelta d = _modify(newLower, newUpper, int256(uint256(newLiquidity)));
             net0 += d.amount0();
@@ -394,6 +414,118 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         _settle(currency0, net0);
         _settle(currency1, net1);
         return abi.encode(newLiquidity);
+    }
+
+    /// @dev Swaps idle tokens so that `maxExposureBps` of the vault's value can be deployed in [lower, upper) at the
+    ///      current price. The swap's price limit is `maxSwapSlippageBps` away from the current price, clamped so the
+    ///      price stays inside the new range: a swap that would go further fills partially instead of reverting, and
+    ///      the minimum-deployment check in `_liquidityToDeploy` decides whether that was enough.
+    function _swapForRange(int24 lower, int24 upper) internal returns (BalanceDelta delta) {
+        (uint160 sqrtP,,,) = poolManager.getSlot0(_poolId);
+        (bool zeroForOne, uint256 amountIn) = _swapNeeded(lower, upper, sqrtP);
+        if (amountIn == 0) return delta;
+
+        uint160 limit;
+        if (zeroForOne) {
+            limit = uint160(FullMath.mulDiv(sqrtP, 2 * BPS - maxSwapSlippageBps, 2 * BPS));
+            uint160 floor = TickMath.getSqrtPriceAtTick(lower + 1);
+            if (limit < floor) limit = floor;
+            if (limit >= sqrtP) return delta;
+        } else {
+            // sqrt(1 + x) >= 1 + x/2 - x^2/8, so this never lets the price move more than the mandate allows.
+            uint256 b = maxSwapSlippageBps;
+            limit = uint160(FullMath.mulDiv(sqrtP, 8 * BPS * BPS + 4 * BPS * b - b * b, 8 * BPS * BPS));
+            uint160 ceiling = TickMath.getSqrtPriceAtTick(upper) - 1;
+            if (limit > ceiling) limit = ceiling;
+            if (limit <= sqrtP) return delta;
+        }
+
+        delta = poolManager.swap(poolKey(), SwapParams(zeroForOne, -SafeCast.toInt256(amountIn), limit), bytes(""));
+        (int128 a0, int128 a1) = (delta.amount0(), delta.amount1());
+        // The vault pays one token (negative) and receives the other (positive).
+        idle0 = a0 < 0 ? idle0 - uint256(uint128(-a0)) : idle0 + uint256(uint128(a0));
+        idle1 = a1 < 0 ? idle1 - uint256(uint128(-a1)) : idle1 + uint256(uint128(a1));
+        emit RebalanceSwap(zeroForOne, uint256(uint128(zeroForOne ? -a0 : -a1)), uint256(uint128(zeroForOne ? a1 : a0)));
+    }
+
+    /// @dev Which token to sell, and how much, so the idle balances can fund `maxExposureBps` of the vault's value
+    ///      in [lower, upper) at `sqrtP`. Ignores price impact; the pool fee is grossed up.
+    function _swapNeeded(int24 lower, int24 upper, uint160 sqrtP)
+        internal
+        view
+        returns (bool zeroForOne, uint256 amountIn)
+    {
+        // The range's token mix: amounts for a reference liquidity, valued at the current price.
+        uint128 ref = uint128(1 << 96);
+        uint256 r0 =
+            _value(SqrtPriceMath.getAmount0Delta(sqrtP, TickMath.getSqrtPriceAtTick(upper), ref, false), 0, sqrtP);
+        uint256 r1 =
+            _value(0, SqrtPriceMath.getAmount1Delta(TickMath.getSqrtPriceAtTick(lower), sqrtP, ref, false), sqrtP);
+        if (r0 + r1 == 0) return (false, 0);
+
+        // Share of the range's value held in token1, as a WAD fraction.
+        uint256 w1 = FullMath.mulDiv(r1, 1e18, r0 + r1);
+        uint256 w0 = 1e18 - w1;
+        uint256 have0 = _value(idle0, 0, sqrtP);
+        uint256 have1 = _value(0, idle1, sqrtP);
+        uint256 target = FullMath.mulDiv(have0 + have1, maxExposureBps, BPS);
+        uint256 need1 = FullMath.mulDiv(target, w1, 1e18);
+        uint256 need0 = target - need1;
+
+        // Sell enough to reach the target (fee grossed up) or, when the fee makes the target unreachable, the amount
+        // that leaves both sides in the range's exact mix. Values are in `_value` units until converted.
+        if (have1 < need1) {
+            zeroForOne = true;
+            amountIn = FullMath.mulDiv(_min(_grossUp(need1 - have1), _balanced(have0, have1, w1)), 1 << 96, sqrtP);
+            if (amountIn > idle0) amountIn = idle0;
+        } else if (have0 < need0) {
+            amountIn = FullMath.mulDiv(_min(_grossUp(need0 - have0), _balanced(have1, have0, w0)), sqrtP, 1 << 96);
+            if (amountIn > idle1) amountIn = idle1;
+        }
+    }
+
+    /// @dev Value to sell so the received side, after the pool fee, makes up `x`.
+    function _grossUp(uint256 x) internal view returns (uint256) {
+        return FullMath.mulDiv(x, 1e6, 1e6 - fee);
+    }
+
+    /// @dev Value of the sold side to swap so that, after the pool fee, the two sides are in the range's exact mix.
+    ///      `wBuy` is the bought side's WAD share of the range's value. Solves
+    ///      (buyHave + x(1 - fee)) / (sellHave - x) = wBuy / (1 - wBuy).
+    function _balanced(uint256 sellHave, uint256 buyHave, uint256 wBuy) internal view returns (uint256) {
+        uint256 wSell = 1e18 - wBuy;
+        uint256 a = FullMath.mulDiv(sellHave, wBuy, 1e18);
+        uint256 c = FullMath.mulDiv(buyHave, wSell, 1e18);
+        if (a <= c) return 0;
+        return FullMath.mulDiv(a - c, 1e18, 1e18 - FullMath.mulDiv(fee, wSell, 1e6));
+    }
+
+    function _min(uint256 a, uint256 b) internal pure returns (uint256) {
+        return a < b ? a : b;
+    }
+
+    /// @dev The liquidity a rebalance adds to [lower, upper): as much as the idle balances fund, capped at
+    ///      `maxExposureBps` of the vault's value, and reverting below `minDeployedBps`. Vaults without LPs are
+    ///      exempt from the minimum: they hold nothing worth deploying.
+    function _liquidityToDeploy(int24 lower, int24 upper) internal view returns (uint128 liquidity) {
+        (uint160 sqrtP, int24 tick,,) = poolManager.getSlot0(_poolId);
+        liquidity = LiquidityAmounts.getLiquidityForAmounts(
+            sqrtP, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), _sub1(idle0), _sub1(idle1)
+        );
+        uint256 total = _value(idle0, idle1, sqrtP);
+        if (total == 0) return liquidity;
+        (uint256 u0, uint256 u1) = _amountsForLiquidity(liquidity, tick, sqrtP, lower, upper, true);
+        uint256 deployed = _value(u0, u1, sqrtP);
+
+        uint256 cap = FullMath.mulDiv(total, maxExposureBps, BPS);
+        if (deployed > cap) {
+            liquidity = uint128(FullMath.mulDiv(liquidity, cap, deployed));
+            deployed = cap;
+        }
+        if (minDeployedBps != 0 && totalSupply() > MIN_SHARES) {
+            uint256 deployedBps = FullMath.mulDiv(deployed, BPS, total);
+            if (deployedBps < minDeployedBps) revert DeploymentTooLow(deployedBps);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -419,7 +551,10 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
             maxWidthTicks: maxWidthTicks,
             minRebalanceInterval: minRebalanceInterval,
             maxPriceDeviationBps: maxPriceDeviationBps,
-            maxOutOfRangeDuration: maxOutOfRangeDuration
+            maxOutOfRangeDuration: maxOutOfRangeDuration,
+            maxSwapSlippageBps: maxSwapSlippageBps,
+            minDeployedBps: minDeployedBps,
+            maxExposureBps: maxExposureBps
         });
     }
 
@@ -618,6 +753,12 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         } else {
             amount1 = SqrtPriceMath.getAmount1Delta(sqrtLower, sqrtUpper, liquidity, roundUp);
         }
+    }
+
+    /// @dev Value of (amount0, amount1) divided by the sqrt price, i.e. in units of token1 / sqrtP. Only ratios and
+    ///      differences of it are used; dividing by the sqrt price keeps both terms within 256 bits at any tick.
+    function _value(uint256 amount0, uint256 amount1, uint160 sqrtPriceX96) internal pure returns (uint256) {
+        return FullMath.mulDiv(amount0, sqrtPriceX96, 1 << 96) + FullMath.mulDiv(amount1, 1 << 96, sqrtPriceX96);
     }
 
     function _sub1(uint256 x) internal pure returns (uint256) {
