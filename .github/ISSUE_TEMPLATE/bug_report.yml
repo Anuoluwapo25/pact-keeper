@@ -1,0 +1,68 @@
+name: Bug report
+description: Something in the contracts, the web app, the scripts or the docs doesn't behave as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security vulnerability doesn't belong here. Report it privately, as the [security policy](https://github.com/Anuoluwapo25/pact-keeper/blob/main/SECURITY.md) explains.
+
+        Check the [Known limitations](https://github.com/Anuoluwapo25/pact-keeper/blob/main/README.md#known-limitations) first. They are already known and public, so don't file them again.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Contracts (src/)
+        - Web app (web/)
+        - Deploy or demo scripts (script/)
+        - Tests or CI
+        - Documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it happened
+      options:
+        - forge test
+        - Local anvil chain
+        - Sepolia
+        - Elsewhere (say where in the steps)
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The commit you tested (`git rev-parse --short HEAD` prints it), or "hosted app" if you used the web app online.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: A failing Foundry test is best. Otherwise, the commands you ran, the page and the actions you took, or the transaction hash.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should have happened, and where that is documented.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happened instead. Include the revert reason or the error text.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: This is not one of the Known limitations in the README.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true

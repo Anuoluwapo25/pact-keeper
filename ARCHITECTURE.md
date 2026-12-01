@@ -6,15 +6,67 @@ Toolchain: Foundry, solc 0.8.26 (pinned to match v4-core's `PoolManager`), optim
 
 ## Contracts
 
+Once per network, `script/DeployPact.s.sol` deploys `CuratorRegistry`, a `PactManager` implementation and `PactFactory`, and calls `setFactory` on the registry. It then deploys `PactHook` at an address mined with `HookMiner`, with the factory as its registrar, and calls `setHook` on the factory. After that, every vault comes from one `createVault` transaction:
+
+```mermaid
+sequenceDiagram
+    participant F as PactFactory
+    participant M as PactManager clone
+    participant V as PactVault
+    participant R as CuratorRegistry
+    participant H as PactHook
+    Note over F: createVault(params)<br/>reverts: no hook set,<br/>another hook, or<br/>a dynamic fee
+    F->>M: Clones.clone<br/>creates the clone
+    F->>V: PactVaultDeployer.deploy<br/>by DELEGATECALL<br/>creates the vault
+    Note over V: the constructor checks<br/>the mandate and the<br/>initial range's shape
+    F->>R: authorizeManager(manager)
+    F->>M: initialize, with<br/>owner = the caller
+    M->>R: isRegistered, recordJoined<br/>for each curator
+    F->>H: registerVault(key, vault)
+    H->>V: poolId, activeRange,<br/>widthLimits
+    Note over H: starts the uptime<br/>record, checks<br/>the clock
 ```
-             createVault(params)                               register / updateProfile
-LP ───────► PactFactory ──deploys──► PactVault ◄── rebalance / receiveSlash ── PactManager (EIP-1167 clone)
-                 │   │                   │  ▲                                         │   ▲
-                 │   └─ clone + init ────┼──┼─────────────────────────────────────────┘   │ curators: propose, approve,
-                 │                       │  │ onRangeChanged                               │ rebalance, bonds
-                 └─ registerVault ──► PactHook ◄── beforeAddLiquidity, before/afterSwap ── PoolManager (v4)
-                                                                      CuratorRegistry ◄── record* (managers only)
+Source: `DeployPact._pact` (script), `PactFactory.createVault`, `PactVaultDeployer.deploy`, `PactVault` constructor, `CuratorRegistry.authorizeManager`, `PactManager.initialize`, `PactManager._addCurator`, `CuratorRegistry.recordJoined`, `PactHook.registerVault`, `PactHook._updateRangeStatus`.
+
+`PactVaultDeployer.deploy` is an external library function, so the factory runs it by DELEGATECALL and the vault is created from the factory's own address. The registry authorizes the manager before `initialize` because adding each curator calls `recordJoined`. `registerVault` comes last and starts the vault's clock at once if the initial range does not contain the price. Anyone can call `createVault`. Apart from its own three checks, the transaction reverts in these cases:
+
+- the vault constructor rejects the mandate (`InvalidMandate`) or the initial range's shape (`InvalidRange`);
+- the configuration or a curator fails `initialize` (`InvalidConfig`, `CuratorNotRegistered`, `CuratorAlreadyActive`);
+- the pool is not initialized yet (`PoolNotInitialized`);
+- the pool already has 8 vaults (`TooManyVaults`).
+
+`authorizeManager`, `registerVault` and `unregisterVault` accept only the factory (`NotFactory`, `NotRegistrar`), and `initialize` runs once (`AlreadyInitialized`). The factory also creates pools (`initializePool`, which calls the PoolManager's `initialize`) and frees slots (`pruneVault`, which calls the hook's `unregisterVault`).
+
+Once a vault runs, this is who calls whom. Each box names the funds that contract holds.
+
+```mermaid
+flowchart TB
+    LP[LPs]
+    U["Curators,<br/>the owner,<br/>anyone"]
+    X["Swappers,<br/>outside LPs"]
+    V["PactVault<br/>issues LP shares,<br/>holds idle tokens"]
+    M["PactManager<br/>curator bonds"]
+    R["CuratorRegistry<br/>no funds"]
+    H["PactHook<br/>no funds"]
+    PM["PoolManager<br/>the position's<br/>tokens"]
+
+    LP -->|"deposit, withdraw"| V
+    U -->|"rebalance, propose,<br/>approve, cancel, execute,<br/>slash, bonds, seats,<br/>curator changes"| M
+    U -->|"register,<br/>updateProfile"| R
+    V -->|"settleSeatTax,<br/>depositsOpen"| M
+    M -->|"rebalance, receiveSlash,<br/>checkRange, rebalanceCount,<br/>hasLPs,<br/>maxOutOfRangeDuration"| V
+    M -->|"isRegistered,<br/>record calls"| R
+    M -->|"outOfRangeSince,<br/>poolOfVault"| H
+    V -->|"onRangeChanged,<br/>getStartOfBlockPrice"| H
+    V -->|"unlock, modifyLiquidity,<br/>sync, settle, take"| PM
+    PM -->|"unlockCallback"| V
+    X -->|"swap,<br/>modifyLiquidity"| PM
+    PM -->|"beforeAddLiquidity,<br/>beforeSwap, afterSwap"| H
+    H -->|"getSlot0<br/>(extsload)"| PM
 ```
+Source: `PactVault` (`deposit`, `withdraw`, `rebalance`, `receiveSlash`, `unlockCallback`, `_deposit`, `_withdraw`, `_rebalance`, `priceDeviationBps`, `checkRange`, `rebalanceCount`, `hasLPs`, `maxOutOfRangeDuration`), `PactManager` (`rebalance`, `propose`, `approve`, `cancel`, `execute`, `slash`, `settleSeatTax`, `_settleSeatTax`, `postBond`, `requestBondWithdrawal`, `executeBondWithdrawal`, `buySeat`, `setSeatPrice`, `scheduleCuratorChange`, `executeCuratorChange`, `cancelCuratorChange`, `removeSuspendedCurator`, `depositsOpen`, `isSlashable`, `_addCurator`, `_removeCurator`), `PactHook` (`getHookPermissions`, `beforeAddLiquidity`, `beforeSwap`, `afterSwap`, `onRangeChanged`, `getStartOfBlockPrice`, `outOfRangeSince`, `poolOfVault`, `_currentTick`), `CuratorRegistry` (`register`, `updateProfile`, `isRegistered`, `recordJoined`, `recordLeft`, `recordProposal`, `recordApproval`, `recordRebalance`, `recordSlash`), v4-core `PoolManager` (`unlock`, `modifyLiquidity`, `sync`, `settle`, `take`, `swap`, `extsload`), `StateLibrary.getSlot0`.
+
+Not drawn: the vault reads the pool through `getSlot0` and `getPositionInfo`, and the hook's `unregisterVault` reads `getPositionInfo`. Anyone can call the vault's `collectFees`. One payment never passes through a Pact contract: `buySeat` pays the seat price from the buyer straight to the outgoing holder. The manager pays the reporter's bounty in `slash` out of the bonds it holds. In a seat-market vault the owner's only curator change is `removeSuspendedCurator`.
 
 | Contract | Responsibility | Size (runtime, solc 0.8.26) |
 |---|---|---|
@@ -42,8 +94,42 @@ Permissions: `beforeAddLiquidity`, `beforeSwap`, `afterSwap`, and no delta-retur
   It then copies the vault's range and width limits into the hook, into one packed slot: `VaultState { registered, tickLower, tickUpper, minWidth, maxWidth, outOfRangeSince }`. `unregisterVault` frees a slot, but only if the vault's position holds no liquidity (the factory's prune path). A pruned vault's manager reports deposits closed from then on, so the vault is withdraw-only.
 - **Open pools, bound vaults.** Anyone can add or remove liquidity in a Pact pool, so pools can be as deep as any other. Pact pools use a static LP fee (the factory rejects dynamic-fee keys). When the `sender` is a vault registered for this pool, `beforeAddLiquidity` also requires the add to match the vault's stored range and width limits. Every v4 position is keyed by its owner, so nobody but the vault can touch a vault's position (checked by an invariant test).
 - **Start-of-block price.** `beforeSwap` stores `sqrtPriceX96` on the first swap of each block, packed with the block number in one slot.
-- **Per-vault clocks.** `afterSwap` reads the tick once, then loops over the pool's vaults (at most 8). For each one it starts or clears `outOfRangeSince` using the stored range, with no external calls. The vault calls `onRangeChanged(lower, upper)` inside its rebalance callback, *before* it adds liquidity to the new range. That updates the stored range and restarts that vault's clock.
+- **Per-vault clocks.** `afterSwap` reads the tick once, then loops over the pool's vaults (at most 8). For each one it starts or clears `outOfRangeSince` using the stored range, with no external calls. The vault calls `onRangeChanged(lower, upper)` inside its rebalance callback, *before* it adds liquidity to the new range. That updates the stored range, clears a running clock and checks the new range against the current tick.
 - **Uptime record.** `VaultStats { registeredAt, inRangeSeconds, inRangeSince }` per vault, written only when a vault enters or leaves its range (so swaps that don't change a vault's status cost no extra writes). `uptime(vault)` returns time in range and time since registration, including the current open period. This is the vault's objective performance record since it was registered; the app's Curator league ranks vaults by it.
+
+One swap through the hook. Both callbacks read the pool through `StateLibrary.getSlot0`, a view call into the PoolManager. Neither calls a vault, and neither returns a delta.
+
+```mermaid
+sequenceDiagram
+    participant S as Swapper or router
+    participant PM as PoolManager
+    participant H as PactHook
+    S->>PM: swap(key, params, hookData)
+    PM->>H: beforeSwap(sender, key,<br/>params, hookData)
+    opt first swap this block
+        H->>PM: getSlot0 (extsload)
+        Note over H: _blockPrice =<br/>(sqrtPriceX96, block.number)<br/>StartOfBlockPriceRecorded
+    end
+    H-->>PM: selector, ZERO_DELTA, 0
+    Note over PM: the swap may<br/>move the price
+    PM->>H: afterSwap(sender, key,<br/>params, delta, hookData)
+    opt vaults registered
+        H->>PM: getSlot0 (extsload),<br/>tick read once
+        loop each vault, ≤ 8
+            alt left the range
+                Note over H: outOfRangeSince = now<br/>inRangeSeconds +=<br/>now − inRangeSince<br/>OutOfRangeStarted
+            else back in range
+                Note over H: outOfRangeSince = 0<br/>inRangeSince = now<br/>OutOfRangeEnded
+            else no change
+                Note over H: no storage write
+            end
+        end
+    end
+    H-->>PM: selector, 0
+```
+Source: `PactHook.getHookPermissions`, `PactHook._beforeSwap`, `PactHook._afterSwap`, `PactHook._updateRangeStatus`, `PactHook._currentTick`, OpenZeppelin `BaseHook.beforeSwap` and `BaseHook.afterSwap` (`onlyPoolManager`), v4-core `PoolManager.swap`, `Hooks.beforeSwap`, `Hooks.afterSwap`, `StateLibrary.getSlot0`.
+
+The swapper must already be inside its own `unlock` (`onlyWhenUnlocked`). `PoolManager.swap` reverts on a zero `amountSpecified` (`SwapAmountCannotBeZero`) before it calls the hook. Every hook entry point is `onlyPoolManager` (`NotPoolManager`). "In range" means `tickLower ≤ tick < tickUpper`. Liquidity changes reach the hook only through `beforeAddLiquidity`, and only for adds: v4-core's `Hooks.beforeModifyLiquidity` routes a `liquidityDelta` of zero or less to `beforeRemoveLiquidity`, which Pact does not request.
 
 ## PactVault
 
@@ -77,7 +163,7 @@ Other settings: `changeDelay` (notice period for curator changes), `minBond`, `s
 
 **Proposal lifecycle.**
 - `propose` checks the range against the mandate *now* (`vault.checkRange`) and records `epoch = vault.rebalanceCount()`. It also cancels the proposer's previous pending proposal, so each curator has at most one live proposal.
-- `approve` blocks self-approval and repeat approvals, and needs an active, unsuspended curator (or the owner, in Approval mode). The proposer must still be active and unsuspended. In Collaborative mode a curator's approval also needs a range that still contains the price (`vault.checkRange`), because approving restarts that curator's slashing window.
+- `approve` blocks self-approval and repeat approvals. In Approval mode only the owner approves (`NotOwner`). In Collaborative mode an active, unsuspended curator approves, and so may an owner who is not an active curator. The proposer must still be active and unsuspended. In Collaborative mode a curator's approval also needs a range that still contains the price (`vault.checkRange`), because approving restarts that curator's slashing window.
 - `execute` needs the proposal to be pending, not expired, and in the current epoch, with an active proposer and enough approvals. Anyone can call it, so an approved move never waits on the curators. The proposal is marked `Executed` *before* the vault call, and the vault re-checks the whole mandate.
 - `cancel` is the owner's way to reject. A proposer can't withdraw a proposal (proposing restarted their slashing window); they replace it by proposing again.
 - `approvalStatus` counts approvals at call time over the *current* curator set. Approvals from removed or suspended curators stop counting. If fewer eligible approvers remain than the threshold, the requirement drops to the eligible count. If none remain, the owner must approve.
@@ -95,17 +181,65 @@ end    = curator.active ? now : curator.removedAt
 end − start > vault.maxOutOfRangeDuration
 ```
 
-`lastActionAt` is updated by a valid `propose`, an `approve` of a proposal that could execute now, and an autonomous `rebalance`. So:
+`lastActionAt` is updated by a valid `propose`, a Collaborative curator's `approve` of a range that still contains the price, and an autonomous `rebalance`. So:
 
 - A curator whose proposal was ignored isn't slashed for others' inaction.
 - In collaborative mode, only the curators who did nothing are slashed.
 - A curator who left before the episode started is never slashed for it.
-- A curator who was removed in the middle of an episode stays liable for their own tenure, until their bond is withdrawn.
+- A curator who was removed in the middle of an episode is judged on their own tenure. If they were slashable when they left, they stay slashable until they are slashed or the clock clears, and their bond can't be withdrawn meanwhile.
 - A curator who leaves and comes back during the same episode resumes their window where it stopped (`activatedAt` is moved back by the time already spent), so selling a seat and buying it back can't restart the clock. A curator who was slashed has paid for that window and starts a new one.
 
 Deposits are closed while any active curator is slashable, and while the last curator who left in a slashable state still is, so nobody can deposit just ahead of a slash and take a share of it.
 
 Market losses never count. Only time out of range does, which anyone can verify on-chain.
+
+The out-of-range clock lives in the hook, one per vault:
+
+```mermaid
+stateDiagram-v2
+    state "In range<br/>outOfRangeSince<br/>= 0<br/>uptime accrues" as InRange
+    state "Out of range<br/>outOfRangeSince<br/>= when the<br/>clock started" as OutOfRange
+    [*] --> InRange: registerVault,<br/>tick inside
+    [*] --> OutOfRange: registerVault,<br/>tick outside
+    InRange --> OutOfRange: afterSwap finds<br/>the tick outside
+    OutOfRange --> InRange: afterSwap finds<br/>the tick inside
+    OutOfRange --> InRange: onRangeChanged,<br/>the vault rebalanced
+    InRange --> [*]: unregisterVault
+    OutOfRange --> [*]: unregisterVault
+```
+Source: `PactHook.registerVault`, `PactHook._afterSwap`, `PactHook._updateRangeStatus`, `PactHook.onRangeChanged`, `PactHook.unregisterVault`, `PactHook.uptime`.
+
+`registerVault` checks the clock straight away, so a vault whose initial range misses the price starts out of range: the vault's constructor checks the range's shape, not that it contains the price. `onRangeChanged` clears a running clock and then checks the new range against the current tick. A rebalance only accepts a range that contains that tick, so the clock ends up cleared. `onRangeChanged` accepts only a registered vault (`NotVault`). `registerVault` and `unregisterVault` accept only the factory (`NotRegistrar`), and `unregisterVault`, reached through `pruneVault`, reverts while the vault still has liquidity in the pool (`VaultNotEmpty`).
+
+Each curator's liability follows from that clock and the formula above. "Valid action" means a `propose`, or a curator's `approve` in Collaborative mode. An Autonomous `rebalance` also sets `lastActionAt`, and it clears the clock. "Removed" means `executeCuratorChange` (a removal the owner scheduled, in a vault without a seat market) or `buySeat` (in a seat-market vault), from any state, and also `removeSuspendedCurator` for a suspended curator.
+
+```mermaid
+stateDiagram-v2
+    state "Not at risk<br/>the vault<br/>is in range" as Safe
+    state "Window running<br/>start = max(<br/>since,<br/>activatedAt,<br/>lastActionAt)" as Running
+    state "Slashable<br/>bond > 0 and<br/>end − start ><br/>maxOutOfRangeDuration<br/>deposits closed<br/>bond withdrawal<br/>locked" as Slashable
+    state "Suspended<br/>slashBps of the<br/>bond is taken,<br/>only the bounty<br/>if no LPs:<br/>bounty to caller,<br/>rest to the LPs<br/>cannot rebalance,<br/>propose or<br/>approve<br/>deposits closed" as Suspended
+    state "Removed while<br/>slashable<br/>window ends<br/>at removedAt<br/>still slashable<br/>withdrawal<br/>locked" as Liable
+    state "Removed<br/>not slashable<br/>for this tenure" as Removed
+    [*] --> Safe: _addCurator,<br/>vault in range
+    [*] --> Running: _addCurator,<br/>vault out of range
+    [*] --> Slashable: _addCurator, returning<br/>with time already spent
+    Safe --> Running: the hook<br/>starts the clock
+    Running --> Safe: the hook<br/>clears the clock
+    Running --> Running: valid action,<br/>lastActionAt = now
+    Running --> Slashable: time passes,<br/>with a bond
+    Slashable --> Running: valid action, or<br/>seat tax empties<br/>the bond
+    Slashable --> Safe: the hook<br/>clears the clock
+    Slashable --> Suspended: slash(curator),<br/>by anyone
+    Safe --> Removed: removed
+    Running --> Removed: removed
+    Slashable --> Liable: removed
+    Suspended --> Removed: removed
+    Liable --> Removed: slash(curator),<br/>or the hook<br/>clears the clock
+```
+Source: `PactManager.isSlashable`, `PactManager.slashableIn`, `PactManager.slash`, `PactManager.propose`, `PactManager.approve`, `PactManager.rebalance`, `PactManager.depositsOpen`, `PactManager.executeBondWithdrawal`, `PactManager._addCurator`, `PactManager._removeCurator`, `PactManager.executeCuratorChange`, `PactManager.removeSuspendedCurator`, `PactManager.buySeat`, `PactManager._settleSeatTax`, `PactHook.outOfRangeSince`.
+
+A former curator re-added during the episode they left in resumes with the time they had already spent in it (unless they were slashed), so they can come back already slashable. `isSlashable` is checked live, not recorded. Anything that clears the hook's clock ends it for every curator, removed ones included: a rebalance in any mode, or the price moving back into range. It is also false for a curator with no bond, although their window keeps running (start as above), so posting a bond can make them slashable at once. A removed curator's window ends at `removedAt` instead of now, so a curator who was not slashable when removed can't become slashable for that tenure. If they leave while slashable, `_liableFormer` keeps deposits closed until they no longer are; only the last such curator is tracked. A removed curator who is slashed is suspended but not active: they don't close deposits, and `removeSuspendedCurator` does not apply to them. `slash` settles seat tax first, and if that empties the bond the call reverts with `NotNegligent`. With no LPs in the vault, `slash` takes only the bounty. A suspended curator stays active, and stays the seat holder, until removed.
 
 **Revocation.** The owner calls `scheduleCuratorChange(curator, add)`. After `changeDelay` (chosen at creation; it can be zero), anyone can call `executeCuratorChange`, which refuses a change that no longer matches the state it was scheduled against (the curator joined or left since; the manager keeps each tenure's real start for this, because `activatedAt` can be moved back). A scheduled change does not expire: it stays executable until the owner calls `cancelCuratorChange`. The owner can `removeSuspendedCurator` at once. A curator must be registered before they can be added. An Autonomous vault never has more than one active curator. In a seat-market vault `scheduleCuratorChange` is not available: the seat market alone decides who curates, and the owner keeps only `removeSuspendedCurator`.
 
@@ -116,6 +250,29 @@ Market losses never count. Only time out of range does, which anyone can verify 
 - The seat is **free** when the holder is suspended (slashed), when their bond can't cover the tax owed (foreclosure: the bond is exhausted and the price drops to 0), or when the curator named at creation still has no bond `SEAT_BOND_GRACE` (1 day) after joining. Until then their price stands, so they have time to post a first bond. A holder who bought the seat, or whose bond was emptied by tax, gets no grace.
 - A seller stays slashable for an out-of-range episode during their tenure (their window ends at removal), so selling can't dodge a slash. Their bond stays theirs, behind the usual 7-day withdrawal delay.
 - `depositsOpen` uses the holder's bond net of tax owed, so an under-bonded holder closes deposits without anyone settling first.
+
+The seat's life. "Free" means the holder is still seated but `currentSeatPrice()` returns 0 whatever `seatPrice` is, because the holder is suspended, their bond can't cover the tax owed, or they have no bond and their grace day (if any) is over. "Vacant" means there is no holder at all. A held seat's price is whatever the holder set, and that can be 0.
+
+```mermaid
+stateDiagram-v2
+    state "Grace<br/>named curator,<br/>no bond yet<br/>price = seatPrice<br/>for one day<br/>(SEAT_BOND_GRACE)" as Grace
+    state "Held<br/>price = seatPrice<br/>tax accrues<br/>while the vault<br/>has LPs" as Held
+    state "Free<br/>price = 0,<br/>the holder is<br/>still seated" as Free
+    state "Vacant<br/>no holder" as Vacant
+    [*] --> Grace: initialize,<br/>seatPrice = 20 × minBond
+    Grace --> Held: the holder<br/>posts a bond
+    Grace --> Held: buySeat, pays<br/>seatPrice to the holder
+    Grace --> Free: a day passes<br/>with no bond
+    Held --> Held: setSeatPrice, or<br/>buySeat at seatPrice
+    Held --> Free: slash, tax owed reaches<br/>the bond, or the bond<br/>is withdrawn to 0
+    Free --> Held: buySeat at 0, the<br/>old holder is removed
+    Free --> Held: unsuspended holder<br/>bonds, re-prices if zeroed
+    Free --> Vacant: removeSuspendedCurator
+    Vacant --> Held: buySeat at 0
+```
+Source: `PactManager.initialize`, `PactManager.currentSeatPrice`, `PactManager.seatTaxOwed`, `PactManager._settleSeatTax`, `PactManager.settleSeatTax`, `PactManager.setSeatPrice`, `PactManager.buySeat`, `PactManager.postBond`, `PactManager.slash`, `PactManager.executeBondWithdrawal`, `PactManager.removeSuspendedCurator`, `PactManager.seatHolder`.
+
+Settling moves the tax from the holder's bond into the vault through `receiveSlash`; when the bond reaches 0 it also sets `seatPrice` to 0. A suspended holder owes no tax. An unsuspended holder can only withdraw the whole bond while the vault has no LPs (`BondBelowMinimum` otherwise), and that leaves `seatPrice` as it was. `buySeat` and `setSeatPrice` revert with `NoSeatMarket` in a vault without a seat tax. `setSeatPrice` is for the holder only (`NotSeatHolder`) and is capped at `MAX_SEAT_PRICE`. `removeSuspendedCurator` is owner only and needs an active, suspended curator (`NotAuthorized`). Every `buySeat` reverts with `SeatPriceAboveMax` if `newPrice` is above `MAX_SEAT_PRICE` or the price is above `maxPrice`, needs a registered buyer who is not the holder, and leaves the buyer with at least `minBond`. The outgoing holder keeps their bond. A foreclosed holder stays the active curator until someone buys the seat: they can still rebalance, and with a bond of 0 they cannot be slashed.
 
 ## CuratorRegistry
 
@@ -137,18 +294,141 @@ Market losses never count. Only time out of range does, which anyone can verify 
 
 ## Deposit / withdraw / rebalance flow
 
+Every operation that touches the position runs inside `poolManager.unlock`, which calls back `PactVault.unlockCallback`; the callback rejects any caller but the PoolManager. In these diagrams, dashed arrows are token movements or return values.
+
+Deposit:
+
+```mermaid
+sequenceDiagram
+    actor LP
+    participant M as PactManager
+    participant V as PactVault
+    participant PM as PoolManager
+    participant H as PactHook
+    LP->>V: deposit(amount0Max,<br/>amount1Max, minShares)
+    V->>M: settleSeatTax()
+    opt seat market, tax owed
+        M->>V: receiveSlash(owed,<br/>bondIsCurrency0)
+    end
+    Note over V: _depositLocked<br/>takes the lock
+    V->>M: depositsOpen()
+    M->>H: poolOfVault, outOfRangeSince
+    Note over V: false reverts<br/>DepositsClosed
+    V->>PM: unlock(Deposit)
+    PM->>V: unlockCallback(data)
+    opt position liquidity > 0
+        V->>PM: modifyLiquidity(0),<br/>fee poke
+    end
+    Note over V: _quoteDeposit<br/>prices the shares
+    opt addLiquidity > 0
+        V->>PM: modifyLiquidity<br/>(+addLiquidity)
+        PM->>H: beforeAddLiquidity<br/>(sender = vault)
+        Note over H: range and widths<br/>must match
+    end
+    Note over V: cost above a budget<br/>reverts Slippage
+    LP-->>V: safeTransferFrom<br/>pay0, pay1
+    V->>PM: _settle: pay or<br/>take the net
+    V-->>LP: _mint shares
+    Note over V: after unlock: below<br/>minShares reverts Slippage
 ```
-User/manager ─► PactVault.deposit | withdraw | rebalance   (nonReentrant; deposit settles seat tax first)
-                  └─► poolManager.unlock(abi.encode(Action, params))
-                        └─► PactVault.unlockCallback   [msg.sender == poolManager]
-                              1. poke: modifyLiquidity(Δ=0) → fees into idle (skipped when L == 0)
-                              2. deposit:   modifyLiquidity(+ΔL)
-                                 withdraw:  modifyLiquidity(−ΔL)
-                                 rebalance: modifyLiquidity(−L_all) at the old range
-                                            → hook.onRangeChanged(new range)
-                                            → modifyLiquidity(+L_new) at the new range
-                              3. settle the net delta per currency (sync/transfer/settle, or take)
+Source: `PactVault.deposit`, `PactVault._depositLocked`, `PactVault.unlockCallback`, `PactVault._deposit`, `PactVault._collectFees`, `PactVault._quoteDeposit`, `PactVault._modify`, `PactVault._settle`, `PactVault.receiveSlash`, `PactManager.settleSeatTax`, `PactManager._settleSeatTax`, `PactManager.depositsOpen`, `PactHook._beforeAddLiquidity`.
+
+`settleSeatTax` runs before the vault takes its lock because the tax arrives through `receiveSlash`, which takes the same lock. `beforeAddLiquidity` lets through anyone who is not a registered vault of this pool. For a vault, it reverts with `RangeNotActive` if the ticks are not the vault's stored range, and with `InvalidRange` if the width or the tick spacing breaks the mandate. The first deposit must buy more than `MIN_SHARES` of liquidity (`DepositTooSmall`), and `MIN_SHARES` of it are minted to the dead address.
+
+Withdraw:
+
+```mermaid
+sequenceDiagram
+    actor LP
+    participant V as PactVault
+    participant PM as PoolManager
+    LP->>V: withdraw(shares,<br/>amount0Min, amount1Min)
+    Note over V: nonReentrant, never<br/>calls PactManager
+    V->>PM: unlock(Withdraw)
+    PM->>V: unlockCallback(data)
+    opt position liquidity > 0
+        V->>PM: modifyLiquidity(0), fee poke
+    end
+    Note over V: pro-rata liquidity<br/>and idle, then<br/>_burn(owner, shares)
+    opt removeLiquidity > 0
+        V->>PM: modifyLiquidity(−removeLiquidity)
+    end
+    Note over PM: delta ≤ 0: the hook<br/>is never called
+    V->>PM: _settle: take what is owed
+    V-->>LP: safeTransfer out0, out1
+    Note over V: after unlock: below<br/>a minimum reverts Slippage
 ```
+Source: `PactVault.withdraw`, `PactVault.unlockCallback`, `PactVault._withdraw`, `PactVault._collectFees`, `PactVault._modify`, `PactVault._settle`, v4-core `Hooks.beforeModifyLiquidity`.
+
+A rebalance starts in the manager, in a way that depends on the mode. Registry writes are left out: `recordProposal`, `recordApproval` for a Collaborative curator's approval, and `recordRebalance` for the Autonomous curator or the proposer.
+
+```mermaid
+sequenceDiagram
+    actor C as Curator
+    actor A as Approver
+    actor X as Anyone
+    participant M as PactManager
+    participant V as PactVault
+    alt Autonomous
+        C->>M: rebalance(tickLower, tickUpper)
+        Note over M: acting curator,<br/>lastActionAt = now
+        M->>V: rebalance(tickLower,<br/>tickUpper)
+    else Approval, the owner approves
+        C->>M: propose(tickLower, tickUpper)
+        M->>V: checkRange,<br/>rebalanceCount
+        Note over M: cancels C's pending<br/>proposal, epoch =<br/>rebalanceCount,<br/>lastActionAt = now
+        A->>M: approve(id)
+        Note over M: owner only,<br/>touches no clock
+        X->>M: execute(id)
+        Note over M: 1 of 1 approvals,<br/>status = Executed<br/>before the call
+        M->>V: rebalance(p.tickLower,<br/>p.tickUpper)
+    else Collaborative, other curators approve
+        C->>M: propose(tickLower, tickUpper)
+        A->>M: approve(id), until<br/>enough approvals
+        M->>V: checkRange(p.tickLower,<br/>p.tickUpper)
+        Note over M: approver's<br/>lastActionAt = now
+        X->>M: execute(id)
+        Note over M: approvalStatus over<br/>the current curators
+        M->>V: rebalance(p.tickLower,<br/>p.tickUpper)
+    end
+```
+Source: `PactManager.rebalance`, `PactManager.propose`, `PactManager.approve`, `PactManager.execute`, `PactManager.approvalStatus`, `PactManager._live`, `PactManager._requireActingCurator`, `PactVault.checkRange`, `PactVault.rebalanceCount`.
+
+`propose` makes the same `checkRange` and `rebalanceCount` calls, and sets the same fields, in both modes; the Collaborative branch leaves them out. `rebalance` and `propose` need an active, unsuspended curator (`_requireActingCurator`). `approve` and `execute` both require `_live`: the proposal is pending, not past its deadline, from the current epoch, and from a proposer who is still active and unsuspended. Nobody may approve their own proposal. In Collaborative mode an owner who is not an active curator may approve too, but that approval counts only when no eligible curator is left. `rebalance` works only in Autonomous mode and `propose` only in the other two (`WrongMode`).
+
+Whoever triggered it, the vault runs the same path and checks the whole mandate itself:
+
+```mermaid
+sequenceDiagram
+    participant M as PactManager
+    participant V as PactVault
+    participant PM as PoolManager
+    participant H as PactHook
+    M->>V: rebalance(newTickLower,<br/>newTickUpper)
+    Note over V: onlyManager, nonReentrant<br/>checkRange: shape, and<br/>the range holds the tick<br/>minRebalanceInterval,<br/>skipped the first time
+    V->>H: getStartOfBlockPrice(poolId)
+    Note over V: priceDeviationBps above<br/>maxPriceDeviationBps:<br/>PriceDeviationTooHigh
+    V->>PM: unlock(Rebalance)
+    PM->>V: unlockCallback(data)
+    opt position liquidity > 0
+        V->>PM: modifyLiquidity(0), fee poke
+        V->>PM: modifyLiquidity(−all),<br/>old range
+        Note over PM: delta ≤ 0,<br/>no hook call
+    end
+    Note over V: tickLower, tickUpper<br/>= the new range
+    V->>H: onRangeChanged(newLower, newUpper)
+    Note over H: stores the range,<br/>clears a running clock,<br/>re-checks the tick
+    opt newLiquidity > 0
+        V->>PM: modifyLiquidity<br/>(+newLiquidity)
+        PM->>H: beforeAddLiquidity<br/>(sender = vault)
+    end
+    V->>PM: _settle each currency
+    PM-->>V: unlock returns<br/>newLiquidity
+    Note over V: lastRebalance = now<br/>++rebalanceCount: older<br/>proposals are now stale
+```
+Source: `PactVault.rebalance`, `PactVault.checkRange`, `PactVault.priceDeviationBps`, `PactVault.unlockCallback`, `PactVault._rebalance`, `PactVault._collectFees`, `PactVault._modify`, `PactVault._settle`, `PactHook.getStartOfBlockPrice`, `PactHook.onRangeChanged`, `PactHook._beforeAddLiquidity`.
+
+The vault never swaps: `newLiquidity` is what `idle0` and `idle1` can fund in the new range, and the rest stays idle. A pruned vault cannot rebalance, because `onRangeChanged` reverts with `NotVault` once the hook no longer tracks it.
 
 ## Security notes
 
@@ -171,7 +451,7 @@ User/manager ─► PactVault.deposit | withdraw | rebalance   (nonReentrant; de
 | Unfair slashing | Each curator's window restarts on any valid action. Removed curators are liable only for their own tenure. Slashing only ever covers time out of range. The mandate requires `minRebalanceInterval < maxOutOfRangeDuration`. |
 | Owner abuse | The owner can't touch the mandate or funds, and can't evict a seat holder. Elsewhere curator changes wait `changeDelay`, which the creator chooses (it can be zero). Withdrawals are always open. |
 | In-block price manipulation | The start-of-block price check on rebalances. Moving the pool price into a vault's range to restart its clock, and manipulation across blocks, are known limitations (`IPriceOracle` placeholder). |
-| Reentrancy | `nonReentrant` on the vault and the manager. State changes happen before external calls. `deposit` settles seat tax before taking its own lock, because the settlement pays in through `receiveSlash`. Pool settlement nets to zero or `unlock` reverts. |
+| Reentrancy | Every function that moves the pool's tokens or unlocks the PoolManager runs under `nonReentrant`: the vault's `deposit` (after settling tax), `withdraw`, `rebalance`, `collectFees` and `receiveSlash`, and the manager's `postBond`, `executeBondWithdrawal`, `rebalance`, `execute`, `slash`, `buySeat`, `setSeatPrice` and `settleSeatTax`. The manager's other functions transfer nothing and call only the vault, the hook and the registry. `postBond`, `buySeat` and the vault's deposit call a token before they finish updating state, under the lock. `deposit` settles seat tax before taking its own lock, because the settlement pays in through `receiveSlash`. Pool settlement nets to zero or `unlock` reverts. |
 | Token compatibility | Standard ERC20 only. Idle balances are tracked explicitly (not `balanceOf`), so tokens sent directly to the vault can't change share prices. |
 
 Known limitations: not audited. The vault never swaps, so a rebalance after the price has fully left the range can deploy little or nothing while still clearing the clock. The clock reads the pool's own price. Vault governance is owner-based rather than a vote weighted by LP shares. Each curator can be slashed once per vault until re-added. There is one position per vault. The registry stores counts, not returns. The README lists the rest.
