@@ -3,7 +3,7 @@ import { useEffect, useState, type AnchorHTMLAttributes, type MouseEvent } from 
 const listeners = new Set<() => void>()
 
 export function navigate(to: string) {
-  if (to === location.pathname + location.search) return
+  if (to === location.pathname + location.search + location.hash) return
   history.pushState(null, '', to)
   window.scrollTo(0, 0)
   listeners.forEach((l) => l())

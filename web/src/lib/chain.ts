@@ -13,6 +13,7 @@ import {
   type Hex,
   type PublicClient,
 } from 'viem'
+import { factoryAbi, hookAbi, managerAbi, registryAbi, vaultAbi } from '../generated/abis'
 import { CHAIN, DEPLOYMENT, RPC_URL } from './config'
 
 declare global {
@@ -67,6 +68,10 @@ export function sqrtPriceAtTick(tick: number): bigint {
   return BigInt(Math.floor(Math.sqrt(1.0001 ** tick) * 2 ** 96))
 }
 
+/** Every Pact contract error. A revert can bubble up from another contract (a vault error inside a manager call, a
+ *  vault or manager error inside createVault), so transactions decode reverts against all of them. */
+export const errorAbi = [vaultAbi, managerAbi, factoryAbi, hookAbi, registryAbi].flatMap((abi) => abi.filter((x) => x.type === 'error'))
+
 export const sameAddr = (a?: string, b?: string) => !!a && !!b && a.toLowerCase() === b.toLowerCase()
 export const ZERO: Address = '0x0000000000000000000000000000000000000000'
 
@@ -87,14 +92,15 @@ export function explainError(e: unknown): string {
 const ERROR_HINTS: Record<string, string> = {
   // vault
   NotManager: 'only the vault’s manager can do this',
-  DepositsClosed: 'deposits are closed until every curator is bonded and none is suspended',
+  DepositsClosed: 'deposits are closed while a curator is unbonded, suspended or slashable, and for good once a vault is pruned',
   InvalidRange: 'width outside the mandate or ticks not aligned to the tick spacing',
   RangeNotContainingPrice: 'the range must contain the current price',
   RebalanceTooSoon: 'the mandate’s minimum time between rebalances has not passed',
   PriceDeviationTooHigh: 'the price moved too far within this block',
   DepositTooSmall: 'amount too small',
   EmptyVault: 'the vault is empty',
-  Slippage: 'amounts exceed your maximum',
+  Slippage: 'the amounts fell outside your limits, usually because the price moved',
+  InvalidMandate: 'the rules are not valid: check the range widths, and that the rebalance wait is shorter than the out-of-range limit',
   // manager
   NotOwner: 'only the vault owner can do this',
   NotCurator: 'only an active curator of this vault can do this',
@@ -116,11 +122,14 @@ const ERROR_HINTS: Record<string, string> = {
   CuratorNotRegistered: 'that address is not a registered curator',
   CuratorAlreadyActive: 'already a curator of this vault',
   TooManyCurators: 'this vault can’t take another curator in its mode',
-  InvalidConfig: 'the management settings are not valid for this mode',
+  InvalidConfig: 'the management settings are not valid for this mode (in Approval mode the owner can’t be a curator)',
+  UnknownChange: 'this change no longer applies (the curator’s state changed since), or it was already applied or cancelled',
+  SeatPriceAboveMax: 'the seat price rose above your maximum, or your new price is above the cap',
   // registry / factory / hook
   AlreadyRegistered: 'this address is already registered',
   EmptyName: 'a name is required',
   WrongHook: 'the pool must use the Pact hook',
+  DynamicFeeNotSupported: 'Pact pools need a fixed fee tier',
   TooManyVaults: 'this pool already has the maximum number of vaults',
   PoolNotInitialized: 'the pool does not exist yet',
 }

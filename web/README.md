@@ -12,4 +12,4 @@ npm run dev       # Sepolia if deployed there, otherwise the local anvil chain (
 npm run build
 ```
 
-Set `VITE_RPC_URL` in `.env.local` to use your own RPC. Never commit a URL that contains a key. `vercel.json` and `public/_redirects` send every path to `index.html` for client-side routing.
+Set `VITE_RPC_URL` in `.env.local` to use your own RPC. Vite builds it into the public JavaScript bundle, so every visitor can read it: use a public or domain-restricted endpoint, never a URL that contains a secret key. `vercel.json` and `public/_redirects` send every path to `index.html` for client-side routing.

@@ -1,20 +1,20 @@
-import { useState, type ReactNode } from 'react'
+import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { fmtNum, fmtPrice, shortAddr, tokenColor } from './format'
 import type { Market } from './lib/market'
-import { useTheme, type ThemePref } from './lib/theme'
 
 // ---------------------------------------------------------------- primitives
 
 export function Logo() {
-  return (
-    <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="currentColor" />
-      <path d="M10 22V10h7a4 4 0 0 1 0 8h-7" fill="none" stroke="var(--logo-ink)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
+  return <img className="pact-mark" src="/pact-mark.svg" width="34" height="34" alt="" />
 }
 
 export function TokenIcon({ symbol, size = 20 }: { symbol: string; size?: number }) {
+  const ticker = symbol.toUpperCase()
+  if (ticker === 'USDC' || ticker === 'WETH') {
+    const src = ticker === 'USDC' ? '/tokens/usdc.svg' : '/tokens/weth.png'
+    const logoSize = Math.max(size, 32)
+    return <img className="token-icon" src={src} width={logoSize} height={logoSize} alt="" />
+  }
   const c = tokenColor(symbol)
   return (
     <span
@@ -22,16 +22,16 @@ export function TokenIcon({ symbol, size = 20 }: { symbol: string; size?: number
       style={{ width: size, height: size, fontSize: Math.max(9, size * 0.44), background: c.bg, color: c.fg }}
       aria-hidden="true"
     >
-      {TOKEN_GLYPH[symbol.toUpperCase()] ?? (symbol.replace(/^TK/, '') || symbol).replace(/^W(?=[A-Z]{3})/, '').slice(0, 1)}
+      {TOKEN_GLYPH[ticker] ?? (symbol.replace(/^TK/, '') || symbol).replace(/^W(?=[A-Z]{3})/, '').slice(0, 1)}
     </span>
   )
 }
 
-const TOKEN_GLYPH: Record<string, string> = { USDC: '$', USDT: '$', DAI: '◈', WETH: 'Ξ', ETH: 'Ξ', WBTC: '₿' }
+const TOKEN_GLYPH: Record<string, string> = { USDT: '$', DAI: '◈', ETH: 'Ξ', WBTC: '₿' }
 
 export function PairIcon({ a, b, size = 32 }: { a: string; b: string; size?: number }) {
   return (
-    <span className="pair-icon" style={{ height: size }}>
+    <span className="pair-icon">
       <TokenIcon symbol={a} size={size} />
       <TokenIcon symbol={b} size={size} />
     </span>
@@ -49,9 +49,9 @@ export function Badge({ tone = 'neutral', children }: { tone?: Tone; children: R
   )
 }
 
-export function Card({ title, action, children, className = '' }: { title?: string; action?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({ title, action, children, className = '', id }: { title?: string; action?: ReactNode; children: ReactNode; className?: string; id?: string }) {
   return (
-    <section className={`card ${className}`}>
+    <section className={`card ${className}`} id={id}>
       {(title || action) && (
         <header className="card-head">
           {title && <h2>{title}</h2>}
@@ -80,7 +80,7 @@ export function CopyAddress({ address, href }: { address: string; href: string }
       <button
         type="button"
         className="icon-btn"
-        aria-label="Copy address"
+        aria-label={copied ? 'Address copied' : 'Copy address'}
         onClick={() => {
           navigator.clipboard?.writeText(address).then(() => {
             setCopied(true)
@@ -94,25 +94,62 @@ export function CopyAddress({ address, href }: { address: string; href: string }
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
         )}
       </button>
+      <span className="sr-only" role="status">{copied ? 'Address copied' : ''}</span>
     </span>
   )
 }
 
-export function Tabs<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+/** Tabs in the WAI-ARIA pattern: only the selected tab is in the tab order, and the arrow keys, Home and End select
+ *  and focus another. Tab `x` controls the `TabPanel` with the same `id` and value `x`. */
+export function Tabs<T extends string>({ id, label, value, options, onChange, page }: {
+  id: string
+  label: string
+  value: T
+  /** `countLabel` says what `count` counts, for screen readers: "2 pending". */
+  options: { value: T; label: string; count?: number; countLabel?: string }[]
+  onChange: (v: T) => void
+  /** The large page-level style. */
+  page?: boolean
+}) {
+  const item = page ? 'ptab' : 'tab'
+  const onKeyDown = (e: KeyboardEvent) => {
+    const i = options.findIndex((o) => o.value === value)
+    const n = options.length
+    const j = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key]
+    if (j === undefined) return
+    e.preventDefault()
+    onChange(options[j].value)
+    document.getElementById(`${id}-tab-${options[j].value}`)?.focus()
+  }
   return (
-    <div className="tabs" role="tablist">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="tab"
-          aria-selected={value === o.value}
-          className={value === o.value ? 'tab active' : 'tab'}
-          onClick={() => onChange(o.value)}
-        >
-          {o.label}
-        </button>
-      ))}
+    <div className={page ? 'ptabs' : 'tabs'} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+      {options.map((o) => {
+        const on = value === o.value
+        return (
+          <button
+            key={o.value}
+            id={`${id}-tab-${o.value}`}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            aria-controls={on ? `${id}-panel-${o.value}` : undefined}
+            tabIndex={on ? 0 : -1}
+            className={on ? `${item} active` : item}
+            onClick={() => onChange(o.value)}
+          >
+            {o.label}
+            {o.count ? <><span className="ptab-count" aria-hidden="true">{o.count}</span><span className="sr-only">, {o.count} {o.countLabel}</span></> : null}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function TabPanel({ id, value, className, children }: { id: string; value: string; className?: string; children: ReactNode }) {
+  return (
+    <div id={`${id}-panel-${value}`} role="tabpanel" aria-labelledby={`${id}-tab-${value}`} tabIndex={0} className={className}>
+      {children}
     </div>
   )
 }
@@ -166,9 +203,9 @@ export function TokenInput({
   )
 }
 
-export function Progress({ value, tone = 'neutral' }: { value: number; tone?: Tone }) {
+export function Progress({ value, tone = 'neutral', label }: { value: number; tone?: Tone; label: string }) {
   return (
-    <div className={`progress progress-${tone}`} role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
+    <div className={`progress progress-${tone}`} role="progressbar" aria-label={label} aria-valuenow={Math.min(100, Math.round(value * 100))} aria-valuemin={0} aria-valuemax={100}>
       <div style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }} />
     </div>
   )
@@ -247,6 +284,41 @@ export function Empty({ title, children, action }: { title: string; children?: R
   )
 }
 
+/** A failed read from useLoad. Before any data arrived: the error and a retry. With data on screen: one quiet line, so
+ *  a failed refresh never hides what is there. */
+export function ReadError({ what, load }: { what: string; load: { data?: unknown; error?: string; readAt?: number; reload: () => void } }) {
+  if (!load.error) return null
+  // The button goes away with the error, so keep keyboard focus on the page rather than let it drop to the body.
+  const retry = (e: MouseEvent<HTMLButtonElement>) => {
+    const main = e.currentTarget.closest('main')
+    load.reload()
+    main?.focus({ preventScroll: true })
+  }
+  if (load.data === undefined) {
+    return (
+      <div className="notice notice-error" role="alert">
+        <span>Couldn’t load {what}. {load.error}</span>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={retry}>Try again</button>
+      </div>
+    )
+  }
+  return (
+    <p className="fine" title={load.error}>
+      Couldn’t refresh {what}. Showing what was read at {new Date(load.readAt ?? 0).toLocaleTimeString()}.{' '}
+      <button type="button" className="text-btn" onClick={retry}>Try again</button>
+    </p>
+  )
+}
+
+/** A loading placeholder that screen readers read as "Loading {what}…". */
+export function Loading({ what, className }: { what: string; className: string }) {
+  return (
+    <div className={`sk ${className}`} role="status">
+      <span className="sr-only">Loading {what}…</span>
+    </div>
+  )
+}
+
 export function Stat({ label, value, sub }: { label: ReactNode; value: ReactNode; sub?: ReactNode }) {
   return (
     <div className="figure">
@@ -273,9 +345,9 @@ export function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
 // ---------------------------------------------------------------- icons (24px grid, stroke)
 
 const ICONS: Record<string, ReactNode> = {
-  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4" /></>,
-  moon: <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z" />,
-  monitor: <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>,
+  league: <path d="M5 19v-6m7 6V5m7 14V9" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></>,
   users: <><circle cx="9" cy="8" r="3.2" /><path d="M3.5 19c.6-3.2 2.9-5 5.5-5s4.9 1.8 5.5 5" /><path d="M15.5 5.2a3 3 0 0 1 0 5.6M17.5 14.4c1.6.6 2.7 2.1 3 4.6" /></>,
   sliders: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
   vote: <><rect x="4" y="11" width="16" height="9" rx="2" /><path d="M8 11V6.5A1.5 1.5 0 0 1 9.5 5h5A1.5 1.5 0 0 1 16 6.5V11" /><path d="m9.5 8 1.6 1.5L14.5 6.5" /></>,
@@ -296,20 +368,5 @@ export function Icon({ name, size = 20 }: { name: keyof typeof ICONS | string; s
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {ICONS[name]}
     </svg>
-  )
-}
-
-const THEME_NEXT: Record<ThemePref, ThemePref> = { system: 'light', light: 'dark', dark: 'system' }
-const THEME_ICON: Record<ThemePref, string> = { system: 'monitor', light: 'sun', dark: 'moon' }
-const THEME_LABEL: Record<ThemePref, string> = { system: 'System theme', light: 'Light theme', dark: 'Dark theme' }
-
-/** Cycles system → light → dark. */
-export function ThemeToggle({ className }: { className?: string }) {
-  const [pref, setPref] = useTheme()
-  const label = `${THEME_LABEL[pref]} (switch to ${THEME_LABEL[THEME_NEXT[pref]].toLowerCase()})`
-  return (
-    <button type="button" className={`theme-toggle${className ? ` ${className}` : ''}`} onClick={() => setPref(THEME_NEXT[pref])} aria-label={label} title={label}>
-      <Icon name={THEME_ICON[pref]} size={17} />
-    </button>
   )
 }

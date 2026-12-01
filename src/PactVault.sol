@@ -18,6 +18,7 @@ import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {SafeCast} from "@uniswap/v4-core/src/libraries/SafeCast.sol";
 import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 
 import {IPactVault, Mandate} from "./interfaces/IPactVault.sol";
@@ -139,9 +140,12 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         string memory name_,
         string memory symbol_
     ) ERC20(name_, symbol_) {
+        // The rebalance cooldown must end before the out-of-range limit (so the limit is never zero): otherwise an
+        // Autonomous curator could become slashable while every rebalance still reverts with RebalanceTooSoon.
         if (
             m.manager == address(0) || m.minWidthTicks <= 0 || m.minWidthTicks > m.maxWidthTicks
-                || m.maxPriceDeviationBps > BPS || m.maxOutOfRangeDuration == 0 || m.poolKey.currency0.isAddressZero() // ERC20 pools only
+                || m.maxPriceDeviationBps > BPS || m.minRebalanceInterval >= m.maxOutOfRangeDuration
+                || m.poolKey.currency0.isAddressZero() // ERC20 pools only
         ) revert InvalidMandate();
 
         poolManager = _poolManager;
@@ -171,12 +175,33 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
 
     /// @notice Deposits up to `amount0Max`/`amount1Max` and mints shares. The vault takes the largest pro-rata slice
     ///         of its current composition (position liquidity + idle tokens) those amounts can pay for.
-    /// @dev Reverts while the manager reports deposits closed (a curator is under-bonded or suspended).
+    /// @dev Reverts while the manager reports deposits closed (a curator is under-bonded, suspended or slashable, or
+    ///      the vault was pruned).
     /// @return shares Shares minted to the caller.
     /// @return amount0 Token0 actually paid.
     /// @return amount1 Token1 actually paid.
     function deposit(uint256 amount0Max, uint256 amount1Max)
         external
+        returns (uint256 shares, uint256 amount0, uint256 amount1)
+    {
+        return deposit(amount0Max, amount1Max, 0);
+    }
+
+    /// @notice Same as `deposit(amount0Max, amount1Max)` with a minimum share amount (protects against price
+    ///         manipulation: a pushed price shifts the composition, so the same budget buys fewer shares). The
+    ///         budgets are real token amounts: a sentinel such as `type(uint256).max` reverts.
+    /// @dev Seat tax accrued so far is paid to the current LPs first, so new shares are priced with it included.
+    ///      That happens before the reentrancy lock is taken, because the manager pays it in through `receiveSlash`.
+    function deposit(uint256 amount0Max, uint256 amount1Max, uint256 minShares)
+        public
+        returns (uint256 shares, uint256 amount0, uint256 amount1)
+    {
+        IPactManager(manager).settleSeatTax();
+        return _depositLocked(amount0Max, amount1Max, minShares);
+    }
+
+    function _depositLocked(uint256 amount0Max, uint256 amount1Max, uint256 minShares)
+        internal
         nonReentrant
         returns (uint256 shares, uint256 amount0, uint256 amount1)
     {
@@ -185,6 +210,7 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         bytes memory res =
             poolManager.unlock(abi.encode(Action.Deposit, abi.encode(msg.sender, amount0Max, amount1Max)));
         (shares, amount0, amount1) = abi.decode(res, (uint256, uint256, uint256));
+        if (shares < minShares) revert Slippage();
         emit Deposit(msg.sender, shares, amount0, amount1);
     }
 
@@ -516,7 +542,8 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         }
         uint128 liquidity = _positionLiquidity();
         shares = _sharesForBudget(max0, max1, DepositCtx(supply, liquidity, tick, sqrtPriceX96));
-        addLiquidity = uint128(FullMath.mulDivRoundingUp(liquidity, shares, supply));
+        // Checked: a budget large enough to need more than 2^128 liquidity reverts instead of wrapping.
+        addLiquidity = SafeCast.toUint128(FullMath.mulDivRoundingUp(liquidity, shares, supply));
         idleIn0 = FullMath.mulDivRoundingUp(idle0, shares, supply);
         idleIn1 = FullMath.mulDivRoundingUp(idle1, shares, supply);
     }
@@ -565,7 +592,7 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     }
 
     function _depositCost(uint256 shares, DepositCtx memory ctx) internal view returns (uint256 c0, uint256 c1) {
-        uint128 addLiquidity = uint128(FullMath.mulDivRoundingUp(ctx.liquidity, shares, ctx.supply));
+        uint128 addLiquidity = SafeCast.toUint128(FullMath.mulDivRoundingUp(ctx.liquidity, shares, ctx.supply));
         (c0, c1) = _amountsForLiquidity(addLiquidity, ctx.tick, ctx.sqrtPriceX96, tickLower, tickUpper, true);
         c0 += FullMath.mulDivRoundingUp(idle0, shares, ctx.supply);
         c1 += FullMath.mulDivRoundingUp(idle1, shares, ctx.supply);

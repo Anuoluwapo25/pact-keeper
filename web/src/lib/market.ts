@@ -16,6 +16,9 @@ export type Market = {
   quote: string
   /** Price of one `base` in `quote` at a tick. */
   price: (tick: number) => number
+  /** The inverse of `price`: the multiple of `spacing` nearest the tick where one `base` costs `price`. NaN if the
+   *  price isn't positive. */
+  tickAt: (price: number, spacing: number) => number
   /** [low, high] price bounds of a tick range, in quote per base. */
   range: (lower: number, upper: number) => [number, number]
   amount: (i: 0 | 1, x: bigint) => number
@@ -36,6 +39,11 @@ export function makeMarket(sym: [string, string], dec: [number, number]): Market
     base: invert ? sym[1] : sym[0],
     quote: invert ? sym[0] : sym[1],
     price,
+    tickAt: (p, spacing) => {
+      if (!(p > 0)) return NaN
+      const t = Math.log((invert ? 1 / p : p) / 10 ** (dec[0] - dec[1])) / Math.log(1.0001)
+      return Math.round(t / spacing) * spacing
+    },
     range: (lower, upper) => {
       const a = price(lower), b = price(upper)
       return a < b ? [a, b] : [b, a]
@@ -55,3 +63,6 @@ export function makeMarket(sym: [string, string], dec: [number, number]): Market
     },
   }
 }
+
+/** A tick's price as editable text: six significant digits, enough for `tickAt` to map it back to the same tick. */
+export const priceText = (m: Market, t: number) => (Number.isFinite(t) ? String(Number(m.price(t).toPrecision(6))) : '')

@@ -4,8 +4,8 @@ import { useLoad } from '../lib/app'
 import { Link, navigate } from '../lib/router'
 import { PageHead } from '../components/Shell'
 import { UptimeCell, UptimeRing, fmtPct } from '../components/Perf'
-import { ModeLabel } from './Explore'
-import { Avatar, Badge, Empty, PairIcon, Tag } from '../ui'
+import { ModeLabel, StatusBadge } from './Explore'
+import { Avatar, Empty, Loading, PairIcon, ReadError, Tag } from '../ui'
 import { fmtDuration, fmtNum, shortAddr } from '../format'
 
 type SortKey = 'uptime' | 'apr' | 'fees' | 'value'
@@ -16,15 +16,21 @@ const SORTS: { value: SortKey; label: string }[] = [
   { value: 'value', label: 'Value managed' },
 ]
 
-const metric = (v: VaultSummary, k: SortKey) =>
-  k === 'uptime' ? v.perf.uptime : k === 'apr' ? v.perf.feeApr : k === 'fees' ? v.perf.feesValue : v.tvl
+/** A vault with no value for the metric (no uptime record, too young for an APR) counts as -Infinity, so it ranks last. */
+const metric = (v: VaultSummary, k: SortKey) => {
+  const x = k === 'uptime' ? v.perf.uptime : k === 'apr' ? v.perf.feeApr : k === 'fees' ? v.perf.feesValue : v.tvl
+  return Number.isFinite(x) ? x : -Infinity
+}
+/** Higher first. */
+const cmp = (a: VaultSummary, b: VaultSummary, k: SortKey) => (metric(a, k) === metric(b, k) ? 0 : metric(a, k) > metric(b, k) ? -1 : 1)
 
 export default function League() {
-  const { data: vaults, error } = useLoad(listVaults, [], 15_000)
+  const load = useLoad('vaults', listVaults, 15_000)
+  const vaults = load.data
   const [sort, setSort] = useState<SortKey>('uptime')
 
   const ranked = useMemo(
-    () => [...(vaults ?? [])].sort((a, b) => metric(b, sort) - metric(a, sort) || b.perf.feeApr - a.perf.feeApr),
+    () => [...(vaults ?? [])].sort((a, b) => cmp(a, b, sort) || cmp(a, b, 'apr')),
     [vaults, sort],
   )
   const seats = (vaults ?? []).filter((v) => v.seat)
@@ -34,21 +40,21 @@ export default function League() {
     <>
       <PageHead
         title="Curator league"
-        lede="Ranked by what the chain recorded. Nothing self-reported."
+        lede="Rank vaults by time in range, fees earned, or value managed."
       />
 
-      {error && <div className="notice notice-error">Couldn’t load the league. {error}</div>}
+      <ReadError what="the league" load={load} />
 
-      {!vaults ? (error ? null :
-        <div className="card"><div className="sk sk-chart" /></div>
+      {!vaults ? (load.error ? null :
+        <div className="card"><Loading what="the league" className="sk-chart" /></div>
       ) : vaults.length === 0 ? (
         <Empty title="No vaults yet" action={<Link className="btn btn-secondary btn-sm" to="/create">Create the first one</Link>} />
       ) : (
         <>
           <div className="toolbar">
-            <div className="chips" role="tablist" aria-label="Rank by">
+            <div className="chips" role="group" aria-label="Rank by">
               {SORTS.map((s) => (
-                <button key={s.value} type="button" className={sort === s.value ? 'chip active' : 'chip'} onClick={() => setSort(s.value)}>
+                <button key={s.value} type="button" aria-pressed={sort === s.value} className={sort === s.value ? 'chip active' : 'chip'} onClick={() => setSort(s.value)}>
                   {s.label}
                 </button>
               ))}
@@ -60,11 +66,11 @@ export default function League() {
             {ranked.slice(0, 3).map((v, i) => {
               const c = lead(v)
               return (
-                <article key={v.address} className={`podium-card podium-${i + 1}`} onClick={() => navigate(`/vaults/${v.address}`)}>
+                <article key={v.address} className={`podium-card podium-${i + 1}`}>
                   <span className="podium-rank">#{i + 1}</span>
                   <UptimeRing value={v.perf.uptime} size={84} />
-                  <span className="subtle podium-ring-label">uptime</span>
-                  <Link to={`/vaults/${v.address}`} className="podium-name" onClick={(e) => e.stopPropagation()}>{v.name}</Link>
+                  <span className="subtle podium-ring-label">vault uptime</span>
+                  <Link to={`/vaults/${v.address}`} className="podium-name">{v.name}</Link>
                   {c && (
                     <span className="podium-curator">
                       <Avatar address={c.address} size={20} />
@@ -86,14 +92,14 @@ export default function League() {
             })}
           </section>
 
-          <div className="table-card card">
-            <table className="table">
+          <div className="table-card card league-table" role="region" aria-label="Vault rankings" tabIndex={0}>
+            <table className="table" aria-label="Vault rankings">
               <thead>
                 <tr>
                   <th>#</th>
                   <th>Vault</th>
                   <th>Curator</th>
-                  <th>Uptime</th>
+                  <th>Vault uptime</th>
                   <th className="num-col">Fee APR</th>
                   <th className="num-col">Fees earned</th>
                   <th className="num-col">Value</th>
@@ -103,7 +109,6 @@ export default function League() {
               <tbody>
                 {ranked.map((v, i) => {
                   const c = lead(v)
-                  const slashed = v.curators.some((x) => x.active && x.suspended)
                   return (
                     <tr key={v.address} className="clickable" onClick={() => navigate(`/vaults/${v.address}`)}>
                       <td className="rank-cell">{i + 1}</td>
@@ -112,7 +117,7 @@ export default function League() {
                           <PairIcon a={v.market.base} b={v.market.quote} size={26} />
                           <span>
                             <strong>{v.name}</strong>
-                            <ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((x) => x.active).length} seat={!!v.seat} />
+                            <ModeLabel v={v} />
                           </span>
                         </Link>
                       </td>
@@ -130,9 +135,7 @@ export default function League() {
                       <td className="num-col num">{fmtPct(v.perf.feeApr)}</td>
                       <td className="num-col num">{fmtNum(v.perf.feesValue)} <span className="subtle">{v.market.quote}</span></td>
                       <td className="num-col num">{fmtNum(v.tvl)} <span className="subtle">{v.market.quote}</span></td>
-                      <td>
-                        {slashed ? <Badge tone="negative">Curator slashed</Badge> : v.inRange ? <Badge tone="positive">In range</Badge> : <Badge tone="warning">Out of range</Badge>}
-                      </td>
+                      <td><StatusBadge v={v} /></td>
                     </tr>
                   )
                 })}
@@ -161,14 +164,14 @@ export default function League() {
                       <div className="seat-tile-holder">
                         {s.holder && <Avatar address={s.holder} size={22} />}
                         <span>{holder?.name ?? (s.holder ? shortAddr(s.holder) : 'No holder')}</span>
-                        <span className="subtle">· uptime {fmtPct(v.perf.uptime)}</span>
+                        <span className="subtle">· vault uptime {fmtPct(v.perf.uptime)}</span>
                       </div>
                       <dl className="kv-list">
                         <div className="kv"><dt>Buy price</dt><dd>{s.buyPrice === 0n ? 'Free' : `${fmtNum(bondAmount(v, s.buyPrice))} ${bondSymbol(v)}`}</dd></div>
                         <div className="kv"><dt>Tax to LPs</dt><dd>{fmtNum(bondAmount(v, s.taxPerDay))} {bondSymbol(v)} / day</dd></div>
                         <div className="kv"><dt>Held for</dt><dd>{holder ? fmtDuration(Math.max(0, v.blockTime - holder.activatedAt)) : '—'}</dd></div>
                       </dl>
-                      <Link className="btn btn-secondary btn-sm btn-block" to={`/vaults/${v.address}`}>{s.buyPrice === 0n ? 'Take the seat' : 'View and buy'}</Link>
+                      <Link className="btn btn-secondary btn-sm btn-block" to={`/vaults/${v.address}#curators`}>{s.buyPrice === 0n ? 'Take the seat' : 'View and buy'}</Link>
                     </article>
                   )
                 })}

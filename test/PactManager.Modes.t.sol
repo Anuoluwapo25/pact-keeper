@@ -95,7 +95,7 @@ contract ManagerModesTest is PactBase {
 
     function test_approval_proposalExpires() public {
         uint256 id = _propose(am, curator, -240, 240);
-        vm.warp(block.timestamp + TTL + 1);
+        vm.warp(vm.getBlockTimestamp() + TTL + 1);
         vm.expectRevert(PactManager.ProposalExpired.selector);
         am.approve(id);
     }
@@ -103,7 +103,7 @@ contract ManagerModesTest is PactBase {
     function test_approval_expiredEvenIfApproved() public {
         uint256 id = _propose(am, curator, -240, 240);
         am.approve(id);
-        vm.warp(block.timestamp + TTL + 1);
+        vm.warp(vm.getBlockTimestamp() + TTL + 1);
         vm.prank(curator);
         vm.expectRevert(PactManager.ProposalExpired.selector);
         am.execute(id);
@@ -122,7 +122,7 @@ contract ManagerModesTest is PactBase {
         uint256 id = _propose(am, curator, -240, 240);
         am.approve(id);
         _pushOutOfRangeDown(); // tick -600: the approved range no longer contains the price
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         vm.expectRevert(PactVault.RangeNotContainingPrice.selector);
         am.execute(id);
@@ -157,21 +157,26 @@ contract ManagerModesTest is PactBase {
     }
 
     function test_ownerWhoIsCurator_cannotApproveOwnProposal() public {
-        // The test contract owns the vault and is also its curator.
+        // The test contract owns the vault and is also one of its curators (Approval mode rejects that set).
         vm.prank(address(this));
         registry.register("Owner Curator", "");
-        (, PactManager m) = _createVault(key, _config(PactManager.Mode.Approval, 0), _one(address(this)));
+        (, PactManager m) =
+            _createVault(key, _config(PactManager.Mode.Collaborative, 1), _three(address(this), curator2, curator3));
         uint256 id = m.propose(-240, 240);
         vm.expectRevert(PactManager.SelfApproval.selector);
         m.approve(id);
     }
 
-    function test_outsiderCannotExecute() public {
+    function test_outsiderCanExecuteOnlyOnceApproved() public {
         uint256 id = _propose(am, curator, -240, 240);
+        vm.prank(bob);
+        vm.expectRevert(PactManager.NotEnoughApprovals.selector);
+        am.execute(id);
+
         am.approve(id);
         vm.prank(bob);
-        vm.expectRevert(PactManager.NotAuthorized.selector);
         am.execute(id);
+        assertEq(av.tickLower(), -240);
     }
 
     // ---------------------------------------------------------------- Collaborative mode
@@ -213,7 +218,7 @@ contract ManagerModesTest is PactBase {
         _approve(cm, curator2, id);
 
         uint256 change = cm.scheduleCuratorChange(curator2, false);
-        vm.warp(block.timestamp + CHANGE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + CHANGE_DELAY);
         cm.executeCuratorChange(change);
 
         // curator2's approval no longer counts. Only curator3 is left to approve, so the requirement is 1.
@@ -224,9 +229,9 @@ contract ManagerModesTest is PactBase {
 
     function test_collaborative_suspendedCuratorCannotAct() public {
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         cm.slash(curator3);
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator3);
         vm.expectRevert(PactManager.CuratorIsSuspended.selector);
         cm.propose(-900, -300);

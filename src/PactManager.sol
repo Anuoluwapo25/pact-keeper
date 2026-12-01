@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
 import {IPactVault} from "./interfaces/IPactVault.sol";
 import {IPactHook} from "./interfaces/IPactHook.sol";
@@ -25,7 +26,8 @@ import {ICuratorRegistry} from "./interfaces/ICuratorRegistry.sol";
 ///         curator who proposed a fix that others did not approve is not punished for their inaction.
 ///
 ///         The vault owner (whoever created the vault) can add and remove curators after `changeDelay`, which gives
-///         LPs who disagree time to withdraw. Withdrawals never depend on this contract.
+///         LPs who disagree time to withdraw. In a seat-market vault the seat market alone decides who curates; the
+///         owner can only remove a suspended holder. Withdrawals never depend on this contract.
 /// @dev Deployed as an EIP-1167 clone per vault by PactFactory, then initialized once in the same transaction.
 contract PactManager is IPactManager, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -64,7 +66,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         bool listed; // ever added to this vault
         bool active; // currently a curator of this vault
         bool suspended; // slashed: can no longer act; deposits close until the owner removes them
-        uint64 activatedAt;
+        uint64 activatedAt; // start of this tenure, moved back by time already spent out of range (see _addCurator)
         uint64 removedAt;
         uint64 lastActionAt; // last valid proposal, approval or direct rebalance
         uint64 bondUnlockAt;
@@ -96,6 +98,8 @@ contract PactManager is IPactManager, ReentrancyGuard {
     uint32 public constant MAX_PROPOSAL_TTL = 30 days;
     uint16 public constant MAX_SEAT_TAX_BPS_PER_DAY = 1000; // 10% of the price per day
     uint256 public constant INITIAL_SEAT_PRICE_MULTIPLE = 20; // a new seat starts at 20 × minBond
+    uint256 public constant MAX_SEAT_PRICE = type(uint128).max; // price × tax rate × elapsed time always fits
+    uint256 public constant SEAT_BOND_GRACE = 1 days; // a new holder's price stands this long before their first bond
 
     // ------------------------------------------------------------------
     // State
@@ -111,6 +115,13 @@ contract PactManager is IPactManager, ReentrancyGuard {
     Config internal _config;
 
     address[] internal _curatorList;
+    /// @dev The currently active curators (at most MAX_CURATORS), so curator checks cost the same however many
+    ///      addresses `_curatorList` has collected.
+    address[] internal _activeCurators;
+    /// @dev The last curator who left while slashable. Their slash is still to come, so it keeps deposits closed.
+    address internal _liableFormer;
+    /// @dev When each curator's current tenure began. `activatedAt` can be earlier (see `_addCurator`).
+    mapping(address => uint64) internal _joinedAt;
     mapping(address => Curator) internal _curators;
 
     Proposal[] internal _proposals;
@@ -285,7 +296,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         Curator storage c = _curators[msg.sender];
         uint256 amount = c.pendingBondWithdrawal;
         if (amount == 0) revert NoPendingWithdrawal();
-        if (block.timestamp < c.bondUnlockAt) revert WithdrawalLocked();
+        if (block.timestamp < c.bondUnlockAt || isSlashable(msg.sender)) revert WithdrawalLocked();
         if (amount > c.bond) amount = c.bond;
         uint256 remaining = c.bond - amount;
         if (c.active && !c.suspended && vault.hasLPs() && remaining < _config.minBond) revert BondBelowMinimum();
@@ -351,6 +362,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     /// @notice Approves a live proposal. Approval mode: the vault owner. Collaborative mode: an active curator
     ///         other than the proposer (the owner may also approve; that only counts once no other curator is left
     ///         to approve, see `approvalStatus`).
+    /// @dev A curator's approval restarts their slashing window, so it needs a range that could execute now.
     function approve(uint256 id) external {
         Proposal storage p = _live(id);
         if (msg.sender == p.proposer) revert SelfApproval();
@@ -358,6 +370,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
             if (msg.sender != owner) revert NotOwner();
         } else if (_curators[msg.sender].active) {
             _requireActingCurator(msg.sender);
+            vault.checkRange(p.tickLower, p.tickUpper);
             _curators[msg.sender].lastActionAt = uint64(block.timestamp);
             registry.recordApproval(msg.sender);
         } else if (msg.sender != owner) {
@@ -368,23 +381,22 @@ contract PactManager is IPactManager, ReentrancyGuard {
         emit ProposalApproved(id, msg.sender);
     }
 
-    /// @notice Withdraws a pending proposal. The proposer or the vault owner (who uses this to reject).
+    /// @notice Rejects a pending proposal. Vault owner only.
+    /// @dev The proposer cannot withdraw a proposal: proposing restarted their slashing window, so the proposal
+    ///      stays open until it is executed, rejected, replaced by their next proposal, stale or expired.
     function cancel(uint256 id) external {
         if (id >= _proposals.length) revert UnknownProposal();
         Proposal storage p = _proposals[id];
         if (p.status != Status.Pending) revert ProposalNotPending();
-        if (msg.sender != p.proposer && msg.sender != owner) revert NotAuthorized();
+        if (msg.sender != owner) revert NotAuthorized();
         p.status = Status.Cancelled;
         emit ProposalCancelled(id, msg.sender);
     }
 
-    /// @notice Executes an approved proposal. Callable by the proposer, any active curator or the owner.
+    /// @notice Executes an approved proposal. Anyone can call it, so an approved move never waits on the curators.
     /// @dev Marked executed before the external call; the vault re-checks every mandate rule.
     function execute(uint256 id) external nonReentrant {
         Proposal storage p = _live(id);
-        if (msg.sender != owner && !_curators[msg.sender].active) revert NotAuthorized();
-        Curator storage proposer = _curators[p.proposer];
-        if (!proposer.active || proposer.suspended) revert ProposalStale();
         (uint256 have, uint256 need) = approvalStatus(id);
         if (have < need) revert NotEnoughApprovals();
 
@@ -405,10 +417,9 @@ contract PactManager is IPactManager, ReentrancyGuard {
             return (hasApproved[id][owner] ? 1 : 0, 1);
         }
         uint256 eligible;
-        for (uint256 i; i < _curatorList.length; ++i) {
-            address c = _curatorList[i];
-            Curator storage s = _curators[c];
-            if (c == proposer || !s.active || s.suspended) continue;
+        for (uint256 i; i < _activeCurators.length; ++i) {
+            address c = _activeCurators[i];
+            if (c == proposer || _curators[c].suspended) continue;
             ++eligible;
             if (hasApproved[id][c]) ++have;
         }
@@ -416,12 +427,16 @@ contract PactManager is IPactManager, ReentrancyGuard {
         need = _config.threshold < eligible ? _config.threshold : eligible;
     }
 
+    /// @dev A proposal that can still be approved and executed: pending, not expired, in the current epoch, and
+    ///      proposed by a curator who is still active and unsuspended.
     function _live(uint256 id) internal view returns (Proposal storage p) {
         if (id >= _proposals.length) revert UnknownProposal();
         p = _proposals[id];
         if (p.status != Status.Pending) revert ProposalNotPending();
         if (block.timestamp > p.deadline) revert ProposalExpired();
         if (p.epoch != vault.rebalanceCount()) revert ProposalStale();
+        Curator storage proposer = _curators[p.proposer];
+        if (!proposer.active || proposer.suspended) revert ProposalStale();
     }
 
     // ------------------------------------------------------------------
@@ -430,14 +445,17 @@ contract PactManager is IPactManager, ReentrancyGuard {
 
     /// @notice Slashes `curator` if the vault has been out of range longer than the mandate allows and the curator
     ///         took no valid action (proposal, approval, rebalance) within that window. The reporter gets
-    ///         `reporterBountyBps` of the slash; the rest goes to the vault's LPs. The curator is suspended.
+    ///         `reporterBountyBps` of the slash; the rest goes to the vault's LPs (while the vault has none, only the
+    ///         bounty is taken). The curator is suspended.
     function slash(address curator) external nonReentrant {
         _settleSeatTax();
         if (!isSlashable(curator)) revert NotNegligent();
         Curator storage c = _curators[curator];
         uint256 slashAmount = c.bond * _config.slashBps / BPS;
         uint256 bounty = slashAmount * _config.reporterBountyBps / BPS;
-        uint256 toVault = slashAmount - bounty;
+        // With no LPs there is nobody to compensate, so only the reporter's bounty is taken.
+        uint256 toVault = vault.hasLPs() ? slashAmount - bounty : 0;
+        slashAmount = bounty + toVault;
 
         c.bond -= slashAmount;
         c.suspended = true;
@@ -453,7 +471,8 @@ contract PactManager is IPactManager, ReentrancyGuard {
 
     /// @notice Whether `curator` can be slashed right now.
     /// @dev The curator's window starts at the latest of: when the vault went out of range, when they became a
-    ///      curator, and their last valid action. It ends now, or when they were removed.
+    ///      curator, and their last valid action. It ends now, or when they were removed. A curator who leaves and
+    ///      comes back during the same episode resumes their window where it stopped (see `_addCurator`).
     function isSlashable(address curator) public view returns (bool) {
         Curator storage c = _curators[curator];
         if (!c.listed || c.suspended || c.bond == 0) return false;
@@ -480,12 +499,14 @@ contract PactManager is IPactManager, ReentrancyGuard {
 
     /// @notice Buys the right to manage this vault from the current holder, at the holder's own price.
     ///         The price goes to the outgoing holder (their bond stays theirs, behind the usual withdrawal delay).
-    ///         A suspended (slashed) or foreclosed holder's seat is free.
+    ///         A suspended (slashed) or foreclosed holder's seat is free, and so is the seat of a holder who still
+    ///         has no bond `SEAT_BOND_GRACE` after joining.
     /// @param maxPrice Reverts if the price is above this, so the holder can't raise it under the buyer.
-    /// @param newPrice The buyer's own price for the seat, taxed daily from their bond.
+    /// @param newPrice The buyer's own price for the seat, at most `MAX_SEAT_PRICE`, taxed daily from their bond.
     /// @param bondAmount Bond the buyer posts now; with any bond they already have here it must reach `minBond`.
     function buySeat(uint256 maxPrice, uint256 newPrice, uint256 bondAmount) external nonReentrant {
         if (_config.seatTaxBpsPerDay == 0) revert NoSeatMarket();
+        if (newPrice > MAX_SEAT_PRICE) revert SeatPriceAboveMax();
         _settleSeatTax();
         address holder = seatHolder();
         if (holder == msg.sender) revert AlreadySeatHolder();
@@ -512,10 +533,12 @@ contract PactManager is IPactManager, ReentrancyGuard {
         emit SeatPriceSet(msg.sender, newPrice);
     }
 
-    /// @notice The holder re-prices their seat. A higher price costs more tax; a lower one invites a buyout.
+    /// @notice The holder re-prices their seat, up to `MAX_SEAT_PRICE`. A higher price costs more tax; a lower one
+    ///         invites a buyout.
     function setSeatPrice(uint256 newPrice) external nonReentrant {
         if (_config.seatTaxBpsPerDay == 0) revert NoSeatMarket();
         if (msg.sender != seatHolder()) revert NotSeatHolder();
+        if (newPrice > MAX_SEAT_PRICE) revert SeatPriceAboveMax();
         _settleSeatTax();
         seatPrice = newPrice;
         emit SeatPriceSet(msg.sender, newPrice);
@@ -528,27 +551,33 @@ contract PactManager is IPactManager, ReentrancyGuard {
 
     /// @notice The active curator of a seat-market vault (address(0) if none).
     function seatHolder() public view returns (address) {
-        for (uint256 i; i < _curatorList.length; ++i) {
-            if (_curators[_curatorList[i]].active) return _curatorList[i];
-        }
-        return address(0);
+        return _activeCurators.length == 0 ? address(0) : _activeCurators[0];
     }
 
     /// @notice What buying the seat costs right now: the holder's price, or 0 if there is no holder or the holder
     ///         is suspended or has run out of bond.
+    /// @dev A holder with no bond keeps their price for `SEAT_BOND_GRACE` after joining, so the curator the owner
+    ///      named has time to post a first bond. After that an unbonded seat is free.
     function currentSeatPrice() public view returns (uint256) {
         address holder = seatHolder();
         if (holder == address(0)) return 0;
         Curator storage c = _curators[holder];
-        if (c.suspended || c.bond <= seatTaxOwed()) return 0;
+        if (c.suspended) return 0;
+        if (c.bond == 0) {
+            // Buyers always bond, so only the curator named at creation, before any sale or tax, has never bonded.
+            bool neverBonded = seatSales == 0 && totalTaxPaid == 0;
+            return neverBonded && block.timestamp < c.activatedAt + SEAT_BOND_GRACE ? seatPrice : 0;
+        }
+        if (c.bond <= seatTaxOwed()) return 0;
         return seatPrice;
     }
 
-    /// @notice Seat tax accrued since the last settlement, capped at the holder's bond.
+    /// @notice Seat tax accrued since the last settlement, capped at the holder's bond. Zero while the vault has no
+    ///         LPs: there is nobody to pay it to, so settling then charges nothing for the time since the last one.
     function seatTaxOwed() public view returns (uint256) {
         if (_config.seatTaxBpsPerDay == 0) return 0;
         address holder = seatHolder();
-        if (holder == address(0) || _curators[holder].suspended) return 0;
+        if (holder == address(0) || _curators[holder].suspended || !vault.hasLPs()) return 0;
         uint256 owed = seatPrice * _config.seatTaxBpsPerDay * (block.timestamp - taxPaidUntil) / (BPS * 1 days);
         uint256 bond = _curators[holder].bond;
         return owed > bond ? bond : owed;
@@ -579,10 +608,14 @@ contract PactManager is IPactManager, ReentrancyGuard {
     // ------------------------------------------------------------------
 
     /// @notice Schedules adding (`add` = true) or removing a curator. Takes effect after `changeDelay`.
+    /// @dev Not available in a seat-market vault: there the seat changes hands only through `buySeat`, so a buyer's
+    ///      price can't be taken by an eviction. The owner keeps `removeSuspendedCurator`.
     function scheduleCuratorChange(address curator, bool add) external onlyOwner returns (uint256 changeId) {
+        if (_config.seatTaxBpsPerDay > 0) revert WrongMode();
         if (add) {
             if (_curators[curator].active) revert CuratorAlreadyActive();
             if (!registry.isRegistered(curator)) revert CuratorNotRegistered();
+            if (curator == owner && _config.mode == Mode.Approval) revert InvalidConfig();
         } else if (!_curators[curator].active) {
             revert NotCurator();
         }
@@ -593,11 +626,19 @@ contract PactManager is IPactManager, ReentrancyGuard {
     }
 
     /// @notice Applies a scheduled change once its delay has passed. Anyone can call it.
+    /// @dev A change applies only to the curator state it was scheduled against. A removal needs the same tenure
+    ///      still active, and an addition needs the curator not to have been removed since. Otherwise it reverts with
+    ///      `UnknownChange` until the owner cancels it.
     function executeCuratorChange(uint256 changeId) external {
         if (changeId >= _changes.length) revert UnknownChange();
         CuratorChange storage ch = _changes[changeId];
         if (ch.done) revert UnknownChange();
         if (block.timestamp < ch.eta) revert ChangeNotReady();
+        uint64 scheduledAt = ch.eta - _config.changeDelay;
+        Curator storage c = _curators[ch.curator];
+        if (ch.add ? c.removedAt > scheduledAt : (!c.active || _joinedAt[ch.curator] > scheduledAt)) {
+            revert UnknownChange();
+        }
         ch.done = true;
         if (ch.add) _addCurator(ch.curator);
         else _removeCurator(ch.curator);
@@ -617,29 +658,54 @@ contract PactManager is IPactManager, ReentrancyGuard {
         _removeCurator(curator);
     }
 
+    /// @dev In Approval mode the owner cannot be a curator: only the owner approves, and nobody approves their own
+    ///      proposal, so the owner's proposals could never execute.
     function _addCurator(address curator) internal {
         if (curator == address(0) || !registry.isRegistered(curator)) revert CuratorNotRegistered();
+        if (curator == owner && _config.mode == Mode.Approval) revert InvalidConfig();
         Curator storage c = _curators[curator];
         if (c.active) revert CuratorAlreadyActive();
         if (activeCuratorCount() >= MAX_CURATORS) revert TooManyCurators();
         if (_config.mode == Mode.Autonomous && activeCuratorCount() != 0) revert TooManyCurators();
+        // A former curator returning during the out-of-range episode they left in keeps the time they already spent
+        // in it, so leaving and coming back (a seat sold and bought back, an owner re-add) can't restart their
+        // window. A slashed curator has paid for that time and starts a new window.
+        uint256 carried;
         if (!c.listed) {
             c.listed = true;
             _curatorList.push(curator);
+        } else if (!c.suspended) {
+            uint256 since = hook.outOfRangeSince(address(vault));
+            uint256 start = _max(_max(since, c.activatedAt), c.lastActionAt);
+            if (since != 0 && c.removedAt > start) carried = c.removedAt - start;
         }
         c.active = true;
         c.suspended = false;
-        c.activatedAt = uint64(block.timestamp);
+        c.activatedAt = uint64(block.timestamp - carried);
+        _joinedAt[curator] = uint64(block.timestamp);
         c.removedAt = 0;
         c.lastActionAt = 0;
+        _activeCurators.push(curator);
         registry.recordJoined(curator, address(vault));
         emit CuratorAdded(curator);
     }
 
+    /// @dev A pending bond withdrawal restarts its delay, so reporters get the full delay after a removal to slash for
+    ///      the curator's tenure.
     function _removeCurator(address curator) internal {
         Curator storage c = _curators[curator];
         c.active = false;
         c.removedAt = uint64(block.timestamp);
+        if (c.pendingBondWithdrawal != 0) c.bondUnlockAt = uint64(block.timestamp + BOND_WITHDRAWAL_DELAY);
+        if (isSlashable(curator)) _liableFormer = curator;
+        uint256 n = _activeCurators.length;
+        for (uint256 i; i < n; ++i) {
+            if (_activeCurators[i] == curator) {
+                _activeCurators[i] = _activeCurators[n - 1];
+                _activeCurators.pop();
+                break;
+            }
+        }
         registry.recordLeft(curator, address(vault));
         emit CuratorRemoved(curator);
     }
@@ -656,18 +722,22 @@ contract PactManager is IPactManager, ReentrancyGuard {
 
     /// @inheritdoc IPactManager
     function depositsOpen() external view returns (bool) {
-        uint256 active;
+        // A pruned vault is no longer tracked by the hook: it can't be rebalanced and its curators can't be slashed.
+        if (PoolId.unwrap(hook.poolOfVault(address(vault))) == bytes32(0)) return false;
+        // A slash is credited to the shares that exist when it lands, so nobody may buy in ahead of one: deposits
+        // stay closed while a curator, or the last one who left while liable, is slashable.
+        if (_liableFormer != address(0) && isSlashable(_liableFormer)) return false;
         address holder = _config.seatTaxBpsPerDay > 0 ? seatHolder() : address(0);
         uint256 owed = seatTaxOwed();
-        for (uint256 i; i < _curatorList.length; ++i) {
-            address a = _curatorList[i];
+        uint256 n = _activeCurators.length;
+        for (uint256 i; i < n; ++i) {
+            address a = _activeCurators[i];
+            if (isSlashable(a)) return false;
             Curator storage c = _curators[a];
-            if (!c.active) continue;
             uint256 bond = a == holder ? c.bond - owed : c.bond;
             if (c.suspended || bond < _config.minBond) return false;
-            ++active;
         }
-        return active != 0;
+        return n != 0;
     }
 
     function config() external view returns (Config memory) {
@@ -688,9 +758,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     }
 
     function activeCuratorCount() public view returns (uint256 n) {
-        for (uint256 i; i < _curatorList.length; ++i) {
-            if (_curators[_curatorList[i]].active) ++n;
-        }
+        return _activeCurators.length;
     }
 
     function proposalCount() external view returns (uint256) {

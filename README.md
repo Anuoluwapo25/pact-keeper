@@ -1,109 +1,253 @@
+![Pact — Liquidity, on record.](.github/pact-banner.webp)
+
 # PactLiquidity
 
-**Curated liquidity, without blind trust.** Built for the Uniswap Hook Incubator (UHI11), theme: Curated Liquidity.
+Pact is accountable liquidity for Uniswap v4: a hook and vaults for LPs who hand their position to a curator, where the hook measures how long the position stays in range and anyone can slash a curator who leaves it out of range past the vault's limit.
 
-Curated liquidity runs on trust today: LPs can't verify their curator, can't easily replace them, and absorb every failure. Pact fixes that with three mechanisms:
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Solidity 0.8.26](https://img.shields.io/badge/Solidity-0.8.26-lightgrey)](foundry.toml)
+[![Uniswap v4 hook](https://img.shields.io/badge/Uniswap-v4%20hook-lightgrey)](src/PactHook.sol)
+[![Built with Foundry](https://img.shields.io/badge/built%20with-Foundry-lightgrey)](foundry.toml)
+[![Security: unaudited](https://img.shields.io/badge/security-unaudited-red)](SECURITY.md)
 
-1. **Proof of performance.** The hook records each vault's **uptime** (time in range) on every swap, and each vault records every **fee** it earns. A curator's track record is written by the chain, not by the curator. The app ranks vaults by these numbers in the **Curator league**.
-2. **Seats for sale (Harberger market).** In open-seat vaults the right to curate is always for sale at the holder's own price, and the holder pays a daily tax on that price to the LPs. A better curator can buy the job at any moment; a slashed or bankrupt holder's seat is free.
-3. **Neglect is slashed.** Curators post bonds. If the position stays out of range past the vault's limit, anyone can slash the curators who did nothing about it, earning a bounty; the rest goes to LPs.
+<!-- OWNER-TODO: fill in the links, delete any link that does not exist, then delete this line and the comment markers.
+**[Live app](LIVE_APP_URL)** · **[Demo video](DEMO_VIDEO_URL)** · **[Slides](SLIDES_URL)**
+-->
+
+[Architecture](ARCHITECTURE.md) · [Known limitations](#known-limitations) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Hook source](src/PactHook.sol)
+
+## Judges start here
+
+Built for the Uniswap Hook Incubator, cohort UHI11 (theme: Active Management and Curation). Tags: Curated LP Network · Performance & Strategy · Vault hooks.
+
+### About 2 minutes: read
+
+1. The [diagram below](#the-mechanism-in-30-seconds).
+2. The [What is new](#what-is-new) table and the paragraph under it.
+
+### About 10 minutes: run the local demo
+
+Needs [Foundry](https://book.getfoundry.sh/) and Node.js. [`script/local-demo.sh`](script/local-demo.sh) replays the whole story on anvil in about a minute: traders generate fees, the price leaves every range, curators react at different speeds (direct rebalance, owner approval, 2-of-3), Range Desk neglects Seat B for a day and is slashed, Delta Works takes the free seat and fixes it, fees are collected and seat tax is paid. The keys below are anvil's public test keys.
+
+Start `anvil` in its own terminal and leave it running. Then, from the repository root in a second terminal:
+
+```bash
+git submodule update --init --recursive
+DEMO_CURATOR_KEYS=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d,0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a \
+  forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast \
+  --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+(cd web && npm install && npm run sync)
+./script/local-demo.sh
+(cd web && VITE_CHAIN_ID=31337 npm run dev)
+```
+
+Then open the address Vite prints, go to `/league` and open Seat B.
+
+### About 30 minutes: read the hook and the tests
+
+1. [`src/PactHook.sol`](src/PactHook.sol) (311 lines): `getHookPermissions`, `_beforeAddLiquidity` (the mandate check on a vault's adds), `_beforeSwap` (the start-of-block price), `_afterSwap` and `_updateRangeStatus` (the out-of-range clock and the uptime record).
+2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
+3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
+4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
+5. `forge test`, which runs 205 tests in 19 suites, then [Known limitations](#known-limitations).
+
+## The mechanism in 30 seconds
+
+```mermaid
+flowchart TD
+    CUR["Curator posts a bond and moves the range, directly or by an approved proposal"]
+    HOOK["After every swap, PactHook checks the vault's range"]
+    UP["In range: uptime is recorded"]
+    CLOCK["Out of range: the clock runs"]
+    SLASH["Past the mandate's limit with no action from the curator, anyone can call slash"]
+    REP["Caller"]
+    LPS["Vault LPs"]
+    SEAT["Open-seat vaults: the seat is always for sale at the holder's price"]
+    BUY["A buyer pays that price and becomes the curator"]
+
+    CUR --> HOOK
+    HOOK --> UP
+    HOOK --> CLOCK
+    CLOCK --> SLASH
+    SLASH -->|"bounty"| REP
+    SLASH -->|"rest of the slash"| LPS
+    SLASH -->|"the seat is free"| SEAT
+    SEAT -->|"daily tax from the bond"| LPS
+    SEAT --> BUY
+    BUY --> CUR
+```
+
+## The problem
+
+Curated liquidity runs on trust. An LP who hands a position to a manager can't verify the manager's record, can't easily replace them, and absorbs every failure. The manager's track record is whatever their dashboard says, the job is theirs until the vault's deployer decides otherwise, and a position that sits out of range for a week costs the manager nothing.
+
+## What Pact does
+
+1. **Proof of performance.** The hook records each vault's **uptime** (time in range) on every swap, and each vault records every **fee** it earns. The record is written by the chain, not by the curator. The app ranks vaults by these numbers in the **Curator league**.
+2. **Seats for sale (Harberger market).** In open-seat vaults the right to curate is always for sale at the holder's own price, and the holder pays a daily tax on that price to the LPs. A better curator can buy the job at any moment. A holder who is slashed, runs out of bond, or never bonded within a day of joining loses the seat for free.
+3. **Neglect is slashed.** Curators post bonds. If the position stays out of range past the vault's limit, anyone can slash the curators who did nothing about it and earn a bounty. The rest goes to the LPs.
 
 On top of that, an LP can:
 
 - **Choose who manages it.** Curators register in an on-chain directory. Their record (rebalances, proposals, approvals, slashes, vaults) is written by the protocol as a side effect of real actions. Names and descriptions are labelled as self-reported. There is no score.
-- **Decide what they can do.** Every vault has an immutable **mandate**: range width limits, minimum time between rebalances, maximum price move within a block, and an out-of-range time limit. The vault checks it on every rebalance, at execution time.
+- **Decide what they can do.** Every vault has an immutable **mandate**: range width limits, a minimum time between rebalances, a maximum price move within a block, and an out-of-range time limit (which must be longer than the rebalance wait, so a curator always has time to act). The vault checks it on every rebalance, at execution time.
 - **Decide who must agree.** Three management modes:
   - **Autonomous:** one curator rebalances directly.
   - **Approval:** a curator proposes and the vault owner approves.
   - **Collaborative:** a curator proposes and *N* other curators must approve. Nobody can approve their own proposal.
-- **Hold curators accountable.** Each curator posts a bond. If the position stays out of range longer than the limit, anyone can slash the curators who did nothing about it in that window. The reporter gets a bounty and the rest goes to LPs. Proposing or approving a valid fix restarts a curator's own clock, so curators who acted aren't punished for others' inaction.
+- **Hold curators accountable.** Each curator's clock restarts when they propose or approve a move that could execute, so curators who acted aren't punished for others' inaction. Deposits close while a curator is unbonded, suspended or slashable.
 - **Leave at any time.** Withdrawals never depend on curators, bonds, approvals or the owner.
+
+## What is new
+
+| | A typical managed LP vault | Pact |
+|---|---|---|
+| Who manages | Whoever the vault's deployer picked | In open-seat vaults, whoever values the job most: the seat is always for sale at the holder's own price |
+| Cost of holding the job | None | A daily tax on the self-assessed seat price, paid to the LPs out of a slashable bond |
+| Track record | A dashboard, or self-reported | Uptime measured by the hook on every swap, fees recorded by the vault |
+| Accountability | Reputation | A bond anyone can slash once the position has been out of range past the mandate's limit. The trigger is the hook's own clock: no oracle, no committee, no vote |
+| Who is punished | The vault, or nobody | Only the curators who did nothing in that window, in every management mode |
+| Limits on the manager | Trust, or an upgradeable strategy | An immutable mandate, checked by the vault when the move executes, whoever approved it |
+
+The three pieces reinforce each other. The seat price a curator declares sets both what a competitor must pay and what the curator pays the LPs each day, so overpricing the seat to keep it is expensive and underpricing it invites a buyout. The bond that pays the tax is the same bond that neglect slashes.
 
 ## Contracts
 
 | Contract | Role |
 |---|---|
-| [`PactHook`](src/PactHook.sol) | Uniswap v4 hook (`beforeAddLiquidity`, `beforeRemoveLiquidity`, `beforeSwap`, `afterSwap`). Pact pools are **open** to every LP; the hook keeps each registered vault in its mandate range. Up to 8 vaults per pool, each with its own position. Records the start-of-block price. Keeps an out-of-range clock and an **uptime record per vault**, updated on swaps with no external calls (storage writes only when a vault enters or leaves its range). |
-| [`PactVault`](src/PactVault.sol) | ERC20 share vault holding one position. Handles deposit and withdraw, and `rebalance`, which only its manager can call and which checks every mandate rule. Records every fee earned (`feesEarned0/1`, `collectFees()` callable by anyone). Receives slashed bonds and seat tax as LP assets. |
-| [`PactManager`](src/PactManager.sol) | One clone per vault. Holds the management mode, the curator set, per-curator bonds (7-day withdrawal delay), proposals (expiry, replay protection, one live proposal per curator), approvals, time-locked curator changes, mode-aware slashing, and the **Harberger seat market** (`buySeat`, `setSeatPrice`, `settleSeatTax`). |
+| [`PactHook`](src/PactHook.sol) | The v4 hook. Pact pools are **open** to every LP; the hook keeps each registered vault's liquidity inside its mandate. Up to 8 vaults per pool, each with its own position. Keeps an out-of-range clock and an **uptime record per vault**, updated on swaps without calling any vault. |
+| [`PactVault`](src/PactVault.sol) | ERC20 share vault holding one position. `deposit(amount0Max, amount1Max, minShares)` and `withdraw(shares, amount0Min, amount1Min)` are slippage-protected. `rebalance` can only be called by the vault's manager and checks every mandate rule. Records every fee earned (`collectFees()` is callable by anyone). Receives slashed bonds and seat tax as LP assets. |
+| [`PactManager`](src/PactManager.sol) | One clone per vault. Holds the management mode, the curators, per-curator bonds (7-day withdrawal delay), proposals (expiry, replay protection, one live proposal per curator), approvals, curator changes after an owner-chosen notice period, mode-aware slashing, and the **Harberger seat market** (`buySeat`, `setSeatPrice`, `settleSeatTax`). |
 | [`CuratorRegistry`](src/CuratorRegistry.sol) | Self-reported profiles, plus on-chain counts that only factory-created managers can write. |
-| [`PactFactory`](src/PactFactory.sol) | Anyone can create a vault (they become its owner) with their own mandate, mode and curators in one transaction. Creates Pact pools, and prunes vaults that never received a deposit. |
+| [`PactFactory`](src/PactFactory.sol) | Anyone can create a vault (they become its owner) with their own mandate, mode and curators in one transaction. Creates Pact pools (static LP fee only) and prunes vaults that never received a deposit. |
+
+### Hook permissions
+
+The hook asks for three permissions and returns no deltas, so it can never change what a swap or a liquidity change pays.
+
+| Permission | Why | Gas added |
+|---|---|---|
+| `beforeAddLiquidity` | When the caller is a registered vault, the add must match the vault's stored range and width limits. Everyone else passes through. | One storage read for outside LPs |
+| `beforeSwap` | Records the price on the first swap of each block. Rebalances are checked against it, so a curator can't move the price and rebalance at it in the same block. | About 7k on the first swap of a block, 4k after |
+| `afterSwap` | Runs each vault's out-of-range clock and uptime record. Reads the tick once, loops over at most 8 vaults, writes storage only for a vault that entered or left its range. | About 10k with one vault, 46k with eight; about 130k in the rare swap that moves all eight in or out of range |
+
+Removing liquidity is never touched by the hook, so no hook code can stand between an LP and their funds.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, the call flows, the trust model and the security notes.
 
+## Deployments
+
+<!-- OWNER-TODO: after the Sepolia redeploy and `npm run sync`, fill in the four addresses from the 11155111 entry of web/src/generated/deployments.json (factory, hook, registry, poolManager), then delete this line and the comment markers.
+| Contract | Sepolia |
+|---|---|
+| PactFactory | [FACTORY_ADDRESS](https://sepolia.etherscan.io/address/FACTORY_ADDRESS) |
+| PactHook | [HOOK_ADDRESS](https://sepolia.etherscan.io/address/HOOK_ADDRESS) |
+| CuratorRegistry | [REGISTRY_ADDRESS](https://sepolia.etherscan.io/address/REGISTRY_ADDRESS) |
+| PoolManager (Uniswap v4) | [POOL_MANAGER_ADDRESS](https://sepolia.etherscan.io/address/POOL_MANAGER_ADDRESS) |
+-->
+
+The app reads its addresses from [`web/src/generated/deployments.json`](web/src/generated/deployments.json), which `npm run sync` writes from the last broadcast.
+
+The original single-vault MVP (v1) is still live on Sepolia. Its source is in git history (commit `826d90f`). Later versions need a new hook, because hook permissions and the registrar are fixed when the hook is deployed, and pools are bound to their hook when they're created.
+
 ## Build and test
 
-Requires [Foundry](https://book.getfoundry.sh/). Uses solc 0.8.26 with the optimizer on.
+Requires [Foundry](https://book.getfoundry.sh/). The default profile uses solc 0.8.26 with the optimizer on. That is the compiler for deployment, and every size and gas figure in this repo comes from it.
 
 ```bash
 git submodule update --init --recursive
 forge build
-forge test        # 114 tests, including fuzz and stateful invariant tests
+forge test
+FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foundry 1.10)
 ```
+
+`forge test` and the Solar run each execute the same 205 tests in 19 suites, and all of them pass locally.
+
+<details>
+<summary>What the 19 suites cover</summary>
 
 | Suite | Covers |
 |---|---|
-| `PactHook.t.sol` | permission bits, registry, multiple vaults per pool up to the cap, per-vault clocks, uptime accounting, open pool (any LP can add and remove), unregistering, callbacks restricted to the PoolManager |
-| `PactSeats.t.sol` | Harberger seats: buyout pays the holder, max-price protection, daily tax to LPs, foreclosure when the bond runs out, free seat after a slash, sellers stay liable for their tenure; fee record and `collectFees` |
-| `PactVault.DepositWithdraw.t.sol` | share math, fees, slippage, fuzzed rounding, deposits closed while curators are unbonded |
+| `PactHook.t.sol`, `PactHook.Permissions.t.sol` | exact permission set and address bits, registry, multiple vaults per pool up to the cap, per-vault clocks, uptime accounting, open pool (any LP can add and remove), no hook call on removals, callbacks restricted to the PoolManager, dynamic-fee pools rejected |
+| `PactVault.DepositWithdraw.t.sol`, `PactVault.Hardening.t.sol` | share math, fees, slippage on deposit and withdraw, fuzzed rounding, no overflow in share pricing, mandate validation |
 | `PactVault.Rebalance.t.sol` | every mandate breach reverts, the vault only obeys its manager |
 | `PactVault.OutOfRange.t.sol` | clock start and reset, exclusive upper bound, slash timing |
 | `PactVault.BondSlash.t.sol` | bond delay, minimum-bond floor, slash effects, no double slash, withdrawals with a zero bond, curator can't move LP funds |
-| `PactManager.Modes.t.sol` | autonomous, approval and 2-of-3 flows, self-approval blocked, expiry, staleness after another execution, mandate re-checked at execution, config validation, no re-initialization |
-| `PactManager.SlashRevoke.t.sol` | only inactive curators are slashed, slashes are isolated per vault, time-locked add and remove, removed curators' liability, registry records, factory pruning |
+| `PactVault.Credits.t.sol` | nobody can deposit ahead of a slash or a seat-tax payment and take a share of it in the same transaction |
+| `PactSeats.t.sol`, `PactSeats.Bounds.t.sol` | Harberger seats: buyout pays the holder, max-price protection, daily tax to LPs, foreclosure, free seat after a slash, sellers stay liable, seat price cap, grace period for a new holder's first bond |
+| `PactManager.Modes.t.sol`, `PactManager.ProposalWindow.t.sol` | autonomous, approval and collaborative flows, self-approval blocked, expiry, staleness, mandate re-checked at execution, who may cancel and execute, a proposal only protects its proposer while it can still execute |
+| `PactManager.SlashRevoke.t.sol`, `PactManager.Liability.t.sol`, `PactManager.Changes.t.sol` | only inactive curators are slashed, slashes isolated per vault, leaving and coming back doesn't restart a curator's clock, scheduled curator changes that no longer apply are refused, removal restarts a pending bond withdrawal's delay |
+| `PactFactory.Prune.t.sol` | pruning unfunded vaults, a pruned vault takes no deposits and still pays out |
 | `PactDecimals.t.sol` | USDC (6 decimals) / WETH (18 decimals) at a realistic price: faucet-sized deposits, WETH bond, rebalance, slash, withdraw |
 | `PactFlow.t.sol` | happy path |
-| `PactInvariants.t.sol` | outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curator can't extract LP funds, solvency, **vaults in the same pool stay isolated** |
+| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated |
+
+</details>
+
+The workflow in [`.github/workflows/test.yml`](.github/workflows/test.yml) is set to build and test the contracts twice on every push: with [Solar](https://github.com/paradigmxyz/solar), through the `ci` profile in `foundry.toml`, and with solc 0.8.26. It also lints and builds the web app. Solar compiles this project in about 0.3 s against 4.5 s for solc (measured locally), and two independent compilers agreeing on the whole suite is a stronger check than one. Its code generation is still experimental, so it is used for testing only.
+
+Tests read the clock with `vm.getBlockTimestamp()` and `vm.getBlockNumber()`, never `block.timestamp` or `block.number`: an optimizing compiler may reuse a block read across `vm.warp` or `vm.roll`.
 
 ## Deploy
 
-[`script/DeployPact.s.sol`](script/DeployPact.s.sol) deploys the registry, the manager implementation, the factory and the mined hook (with the factory as registrar). It then creates a **WETH/USDC** pool (0.30%) at 1 WETH ≈ 3,000 USDC and seeds **Seat A**, an open-seat vault (1% of the seat price per day to LPs). Curator bonds are in WETH. If `DEMO_CURATOR_KEYS` (throwaway testnet keys) is set, it also registers demo curators and creates **Seat B** (a second open-seat vault, for the league), an Approval vault and a 2-of-3 Collaborative vault.
+[`script/DeployPact.s.sol`](script/DeployPact.s.sol) deploys the registry, the manager implementation, the factory and the mined hook (with the factory as registrar). It then creates a **WETH/USDC** pool (0.30%) at 1 WETH ≈ 3,000 USDC and seeds **Seat A**, an open-seat vault (1% of the seat price per day to LPs). Curator bonds are in WETH. If `DEMO_CURATOR_KEYS` (two throwaway testnet keys) is set, it also registers demo curators and creates **Seat B** (a second open-seat vault, for the league), an Approval vault and a 2-of-3 Collaborative vault.
+
+**Who creates what.** The deployer only deploys the protocol, once per network, and has no special powers afterwards. Anyone can create a pool (once per token pair and fee tier), any LP can create a vault in it and becomes that vault's owner, curators register themselves, and other LPs deposit into the vaults they like. The demo vaults exist only so the testnet app isn't empty.
+
+The local deploy and the demo story are under [About 10 minutes: run the local demo](#about-10-minutes-run-the-local-demo).
+
+<details>
+<summary>Deploy to Sepolia</summary>
 
 | Network | Tokens |
 |---|---|
-| Sepolia | Circle's USDC `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` (6 decimals) and WETH9 `0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14` (18 decimals) |
+| Sepolia | Circle's USDC (6 decimals) and WETH9 (18 decimals): `SEPOLIA_USDC` and `SEPOLIA_WETH` in [`script/DeployPact.s.sol`](script/DeployPact.s.sol) |
 | Anvil | Mock `USDC` (6 decimals) and `WETH` (18 decimals), minted freely |
 
 **Before deploying to Sepolia**, the deployer wallet needs:
 - Sepolia USDC from [faucet.circle.com](https://faucet.circle.com): 2 USDC for one vault, or 8 with the demo curators.
-- About 0.05 Sepolia ETH (0.15 with the demo curators). The script wraps what it needs into WETH (seat holders bond the minimum plus 30 days of tax) and sends the demo curators gas.
+- About 0.05 Sepolia ETH, or 0.25 with the demo curators. The script wraps what it needs into WETH (seat holders bond the minimum plus 30 days of tax) and tops each demo curator up to 0.05 ETH for gas.
 
 ```bash
-# Local
-anvil
-forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <anvil key 0>
-
-# Sepolia (always pass the gas multiplier)
+# Sepolia (always pass the gas multiplier: Foundry underestimates contract-creation gas there)
 source .env   # SEPOLIA_RPC_URL=...
 forge script script/DeployPact.s.sol --rpc-url $SEPOLIA_RPC_URL --account pact-deployer --broadcast --slow \
   --gas-estimate-multiplier 1000
 ```
 
-Optional settings: `PACT_ETH_PRICE` (starting price, default 3000), `DEMO_USDC_PER_VAULT` (default 2), `DEMO_CURATOR_KEYS`, and `PACT_USDC`, `PACT_WETH`, `PACT_ROUTER` to use other addresses.
+Optional settings: `PACT_ETH_PRICE` (starting price, default 3000), `DEMO_USDC_PER_VAULT` (default 2 on Sepolia, 10000 locally), `DEMO_CURATOR_KEYS`, and `PACT_USDC`, `PACT_WETH`, `PACT_ROUTER` to use other addresses.
 
-`--gas-estimate-multiplier 1000` is needed on Sepolia, because Foundry 1.4.1 underestimates contract-creation gas there by about 8×.
+[`script/DemoActivity.s.sol`](script/DemoActivity.s.sol) generates trading activity on any network.
 
-**Local demo story.** [`script/local-demo.sh`](script/local-demo.sh) replays the whole pitch on anvil in a minute: traders generate fees, the price leaves every range, curators react at different speeds (direct rebalance, owner approval, 2-of-3), Range Desk neglects Seat B for a day and is slashed, Delta Works takes the free seat and fixes it, fees are collected and seat tax is paid. Run it after the local deploy and `npm run sync`, then open the app with `VITE_CHAIN_ID=31337`. [`script/DemoActivity.s.sol`](script/DemoActivity.s.sol) generates trading activity on any network.
+</details>
 
-[`script/SlashDemo.s.sol`](script/SlashDemo.s.sol) creates a WETH/USDC 0.05% vault whose limit is only **2 minutes** out of range. It deposits 2 USDC, pushes the price out of range, then slashes and withdraws. That shows the whole accountability story live:
+### Two-minute slash demo on Sepolia
+
+[`script/SlashDemo.s.sol`](script/SlashDemo.s.sol) creates a WETH/USDC 0.05% vault whose limit is only **2 minutes** out of range. It deposits 2 USDC, pushes the price out of range, then slashes and withdraws, which shows the accountability story live. It needs a Sepolia deployment of this code: the commands read the factory and router from `web/src/generated/deployments.json`, which `npm run sync` writes from the last Sepolia broadcast, and the token addresses from `script/DeployPact.s.sol`:
 
 ```bash
-S="forge script script/SlashDemo.s.sol --rpc-url $SEPOLIA_RPC_URL"
-TX="--account pact-deployer --broadcast --slow --gas-estimate-multiplier 1000"
-$S --sig "setup(address,address,address,address)" <FACTORY> 0x2c872981cD2970BFb946baA2094A70A647e45Bf6 \
-   0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238 0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14 $TX
-$S --sig "status(address)" <VAULT>
-$S --sig "slash(address)" <VAULT> $TX       # after 2 minutes
-$S --sig "withdraw(address)" <VAULT> $TX
+source .env   # SEPOLIA_RPC_URL=...
+D=web/src/generated/deployments.json
+FACTORY=$(node -p "require('./$D')[11155111].factory")
+ROUTER=$(node -p "require('./$D')[11155111].router")
+USDC=$(grep -oE 'SEPOLIA_USDC = 0x[0-9a-fA-F]+' script/DeployPact.s.sol | cut -d' ' -f3)
+WETH=$(grep -oE 'SEPOLIA_WETH = 0x[0-9a-fA-F]+' script/DeployPact.s.sol | cut -d' ' -f3)
+demo() { forge script script/SlashDemo.s.sol --rpc-url "$SEPOLIA_RPC_URL" "$@"; }
+send() { demo "$@" --account pact-deployer --broadcast --slow --gas-estimate-multiplier 1000; }
+send --sig "setup(address,address,address,address)" "$FACTORY" "$ROUTER" "$USDC" "$WETH"
 ```
 
-**Who creates what.** The deployer only deploys the protocol, once per network, and has no special powers afterwards. Anyone can create a pool (once per token pair and fee tier), any LP can create a vault in it and becomes that vault's owner, curators register themselves, and other LPs deposit into the vaults they like. The demo vaults exist only so the testnet app isn't empty.
+`setup` prints the new vault's address as `Demo vault`. In the same shell, set `VAULT` to that address, then:
 
-### v1 (still live on Sepolia)
-
-The original single-vault MVP is still deployed: hook `0x0A1C5cf673303A051798e0A5d38709d3e6688ac0`, vault `0x58581F0f8D45b62A367e66744947c56C2b500163`. Its source is in git history (commit `826d90f`). v2 needs a new hook, because hook permissions and the registrar are fixed when the hook is deployed, and pools are bound to their hook when they're created.
+```bash
+demo --sig "status(address)" "$VAULT"
+send --sig "slash(address)" "$VAULT"      # after 2 minutes
+send --sig "withdraw(address)" "$VAULT"
+```
 
 ## Web app
+
+[![Pact’s landing page with the cobalt and titanium range sculpture beside “Liquidity, on record.”](web/preview.webp)](#about-10-minutes-run-the-local-demo)
 
 [`web/`](web/) is a React + viem app. It contains:
 
@@ -115,7 +259,7 @@ The original single-vault MVP is still deployed: hook `0x0A1C5cf673303A051798e0A
 - **`/create`** Five-step vault creation: pool, rules, management, bonds, review.
 - **`/curator`** Curator hub: register, edit your profile, and see what needs your attention.
 
-The app never hand-types addresses or ABIs. `npm run sync` copies the ABIs from `out/` and the deployed addresses from `broadcast/DeployPact.s.sol/<chainId>/run-latest.json`.
+ABIs and Pact addresses are generated, not typed: `npm run sync` copies the ABIs from `out/` and the deployed addresses from `broadcast/DeployPact.s.sol/<chainId>/run-latest.json`.
 
 ```bash
 forge build && cd web && npm install && npm run sync
@@ -123,13 +267,41 @@ npm run dev                          # uses Sepolia if deployed there, else the 
 VITE_CHAIN_ID=31337 npm run dev      # force local
 ```
 
+## Design challenges
+
+- **Fitting it under 24 KB.** Funds, rules and governance don't fit in one contract. The vault holds the money and checks the mandate; the manager decides who may ask for a move; a library holds the vault's creation code so the factory stays deployable.
+- **A clock that costs swappers almost nothing.** Every swap in a Pact pool pays for the accountability record, so each vault's range, limits and clock are packed into one storage slot, `afterSwap` reads the pool's tick once and never calls a vault, and storage is written only when a vault actually enters or leaves its range. The cap of 8 vaults per pool bounds the worst case.
+- **Open pools, bound vaults.** Pact pools take liquidity from anyone, so they can be as deep as any other pool, yet a vault's own liquidity must stay inside its mandate. v4 positions are keyed by owner, so the hook only has to check the adds a registered vault makes.
+- **Slashing the right people.** With several curators, slashing "the vault" would punish the curator who proposed a fix that nobody approved. Each curator has their own window, restarted by their own valid actions, and a curator who leaves stays liable for their tenure.
+- **Making neglect unprofitable to dodge.** Selling the seat, withdrawing a proposal, coming back under the same address, pulling the bond out early, or depositing in the same transaction as a slash to share in it are all closed and tested. The ones that remain open are listed below.
+
 ## Known limitations
 
 - **Not audited.** Built for a hackathon. Don't use real funds.
-- The start-of-block price check only catches manipulation **within a block**. [`IPriceOracle`](src/interfaces/IPriceOracle.sol) is the placeholder for an external price reference.
-- Vault governance belongs to the vault creator (the owner), not to a vote weighted by LP shares. LPs are protected by the immutable mandate, by curator changes being time-locked, and by always being able to withdraw.
-- Each pool takes at most 8 vaults, which bounds the gas `afterSwap` adds to every swap. Vaults that never received a deposit can be pruned after a day.
-- Fee APR is fees recorded so far divided by current value, annualised over the vault's age: a simple, verifiable measure, not a forecast. Fees are recorded when collected (every deposit, withdrawal, rebalance, or anyone calling `collectFees`).
-- The seat market is for single-curator (Autonomous) vaults. Seat tax is paid from the holder's bond, so holders should bond above the minimum.
+- **The vault never swaps.** A rebalance redeploys only what the vault's balances can fund in the new range. Once the price has fully left the range the vault holds a single token, so a two-sided range around the new price deploys little or nothing, yet it still counts as back in range for the clock and the uptime record. A minimum deployed share, or a bounded swap inside the rebalance, is the next step.
+- **The clock reads the pool's own price.** There is no external price reference ([`IPriceOracle`](src/interfaces/IPriceOracle.sol) is the placeholder). Whoever is willing to move the pool price into a vault's range, even briefly, restarts its clock. In a pool with little liquidity outside the vaults that is cheap. The start-of-block price check only stops a curator from moving the price and rebalancing at it within one block.
+- **Each new seat holder starts a fresh window.** A curator can't restart their own clock by selling the seat and buying it back, but a seat passed between different addresses gives each of them a full window.
+- **Slash credits go to the shares that exist when the slash lands.** Deposits close while a curator is slashable, which stops same-transaction sniping, but a depositor who enters just before that moment shares the credit with the LPs who sat through the neglect.
+- **A curator's window starts when they join, not when they bond.** A curator named on a vault that is already out of range should rebalance or propose before posting a bond.
+- **Collaborative mode needs curators who cooperate.** Curators who each keep proposing and never approve one another stay unslashable.
+- **Vault governance belongs to the vault creator** (the owner), not to a vote weighted by LP shares. Curator changes wait a notice period the creator chooses (it can be zero, and the vault page shows it), and a scheduled change stays executable until the owner cancels it. In open-seat vaults the owner can't replace the holder at all: only the seat market can. LPs are protected by the immutable mandate and by always being able to withdraw.
+- **Each pool takes at most 8 vaults**, which bounds the gas `afterSwap` adds to every swap. Vaults that never received a deposit can be pruned after a day and take no deposits afterwards; a vault holding even dust keeps its slot.
+- **Uptime belongs to the vault**, since creation, not to the curator who holds it today. Fee APR is fees recorded so far divided by current value, annualised over the vault's age: a simple, verifiable measure, not a forecast. A curator who controls most of a pool's in-range liquidity can inflate it by trading against their own vault.
+- **The seat market is for single-curator (Autonomous) vaults.** Seat tax is paid from the holder's bond, so holders should bond above the minimum. Tax accrues only while the vault has LPs, and it is paid out when someone settles it (every deposit does; an LP who withdraws should settle first to collect their share).
 - The curator registry records counts, not performance. Returns have to be computed from vault data, and they depend on the market.
-- Only standard ERC20 tokens are supported: native ETH must be wrapped as WETH, and fee-on-transfer tokens aren't supported. The app reads each token's decimals and quotes prices in the stablecoin when the pair has one.
+- Only standard ERC20 tokens and static-fee pools are supported: native ETH must be wrapped as WETH, and fee-on-transfer tokens aren't supported.
+
+## Roadmap
+
+Next steps, each aimed at one of the [limitations above](#known-limitations). None of them is merged, so the limitations above still describe this code.
+
+1. **The vault never swaps.** Make a rebalance deploy a minimum share of the vault's value. The cost: it rejects ordinary rebalances when the vault's holdings are skewed, and after the price has fully left the range the only range it can fund starts exactly at the price. A bounded swap inside the rebalance, or a one-sided range next to the price, are the alternatives.
+2. **The clock reads the pool's own price.** Judge neglect on the out-of-range seconds that add up over each curator's window, so moving the price into range for a moment no longer clears it. The cost: a curator can become slashable while the vault is back in range. An external price reference behind `IPriceOracle` comes after it.
+3. **Each new seat holder starts a fresh window.** Give a buyer who takes the seat while the vault is out of range a short deadline to rebalance instead of a full window.
+4. **Slash credits go to the shares that exist when the slash lands.** Release a slash credit to the vault's LPs over a period instead of all at once.
+5. **The seat market is for single-curator (Autonomous) vaults.** That entry also asks an LP who withdraws to settle seat tax first. Make `withdraw` settle it, so a leaving LP gets their share without doing so.
+6. **Each pool takes at most 8 vaults.** A refundable deposit per vault slot, so holding a slot with dust costs a locked deposit.
+
+## Credits
+
+Started from the [Uniswap v4 template](https://github.com/uniswapfoundation/v4-template). Uses OpenZeppelin's `uniswap-hooks` `BaseHook` and Uniswap's `v4-core` and `v4-periphery`. MIT licensed.

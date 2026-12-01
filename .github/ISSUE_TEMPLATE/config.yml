@@ -1,0 +1,9 @@
+# OWNER-TODO: switch on private vulnerability reporting in the repository settings; the first link below needs it. Then delete this line.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Anuoluwapo25/pact-keeper/security/advisories/new
+    about: Report vulnerabilities privately here, never in a public issue.
+  - name: Known limitations
+    url: https://github.com/Anuoluwapo25/pact-keeper/blob/main/README.md#known-limitations
+    about: Already known and public. Don't report them as bugs or vulnerabilities.

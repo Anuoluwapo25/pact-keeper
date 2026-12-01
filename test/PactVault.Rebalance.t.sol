@@ -22,7 +22,7 @@ contract RebalanceTest is PactBase {
 
     function test_rebalance_happyPath() public {
         _swap(true, 5e18, -200); // move price down a bit, still in range
-        vm.roll(block.number + 1); // new block: no in-block deviation
+        vm.roll(vm.getBlockNumber() + 1); // new block: no in-block deviation
         (uint256 v0, uint256 v1) = vault.totalAmounts();
 
         _rebalance(-480, 120);
@@ -30,7 +30,7 @@ contract RebalanceTest is PactBase {
         assertEq(vault.tickLower(), -480);
         assertEq(vault.tickUpper(), 120);
         assertGt(vault.positionLiquidity(), 0);
-        assertEq(vault.lastRebalance(), block.timestamp);
+        assertEq(vault.lastRebalance(), vm.getBlockTimestamp());
         // No swap inside rebalance: value only moves. The increase is the 0.3% swap fee collected on removal
         // (totalAmounts excludes uncollected fees), up to rounding dust.
         (uint256 n0, uint256 n1) = vault.totalAmounts();
@@ -76,7 +76,7 @@ contract RebalanceTest is PactBase {
         vm.expectRevert(PactVault.RebalanceTooSoon.selector);
         pact.rebalance(-300, 300);
 
-        vm.warp(block.timestamp + INTERVAL);
+        vm.warp(vm.getBlockTimestamp() + INTERVAL);
         _rebalance(-300, 300);
     }
 
@@ -88,7 +88,7 @@ contract RebalanceTest is PactBase {
         pact.rebalance(-480, 120);
 
         // Next block, no swaps yet: the start-of-block price is the current price, so it passes.
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         _rebalance(-480, 120);
     }
 

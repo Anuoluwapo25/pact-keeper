@@ -3,8 +3,6 @@ pragma solidity ^0.8.26;
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
-import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
-import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 import {PactBase} from "./utils/PactBase.sol";
 import {PactManager} from "../src/PactManager.sol";
 import {PactVault} from "../src/PactVault.sol";
@@ -22,7 +20,7 @@ contract BondSlashTest is PactBase {
 
     function _makeNegligent() internal {
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
     }
 
     // ---------------------------------------------------------------- bond
@@ -39,11 +37,11 @@ contract BondSlashTest is PactBase {
         vm.expectRevert(PactManager.WithdrawalLocked.selector);
         pact.executeBondWithdrawal();
 
-        vm.warp(block.timestamp + 7 days - 1);
+        vm.warp(vm.getBlockTimestamp() + 7 days - 1);
         vm.expectRevert(PactManager.WithdrawalLocked.selector);
         pact.executeBondWithdrawal();
 
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         uint256 before = _bal(currency0, curator);
         pact.executeBondWithdrawal();
         vm.stopPrank();
@@ -54,7 +52,7 @@ contract BondSlashTest is PactBase {
     function test_bondWithdrawal_cannotGoBelowMinBond_whileLPsIn() public {
         vm.startPrank(curator);
         pact.requestBondWithdrawal(BOND - MIN_BOND + 1);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         vm.expectRevert(PactManager.BondBelowMinimum.selector);
         pact.executeBondWithdrawal();
         vm.stopPrank();
@@ -64,7 +62,7 @@ contract BondSlashTest is PactBase {
         vault.withdraw(aliceShares);
         vm.startPrank(curator);
         pact.requestBondWithdrawal(BOND);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         pact.executeBondWithdrawal();
         vm.stopPrank();
         assertEq(_bond(), 0);
@@ -86,6 +84,40 @@ contract BondSlashTest is PactBase {
         vm.prank(reporter);
         pact.slash(curator);
         assertEq(_bond(), BOND / 2);
+    }
+
+    function test_slash_vaultWithoutLPs_takesOnlyTheBounty() public {
+        (PactVault v, PactManager m) = _createVault(key, _config(PactManager.Mode.Autonomous, 0), _one(curator2));
+        _postBond(m, curator2, BOND);
+        _makeNegligent();
+        uint256 repBefore = _bal(currency0, reporter);
+
+        vm.prank(reporter);
+        m.slash(curator2);
+
+        uint256 bounty = BOND * SLASH_BPS / 10_000 * BOUNTY_BPS / 10_000;
+        assertEq(_bal(currency0, reporter) - repBefore, bounty);
+        assertEq(m.curatorInfo(curator2).bond, BOND - bounty);
+        assertEq(v.idle0(), 0, "nothing is credited to a vault with nobody in it");
+        assertTrue(m.curatorInfo(curator2).suspended);
+    }
+
+    function test_maturedWithdrawal_cannotExecuteWhileSlashable() public {
+        vm.prank(curator);
+        pact.requestBondWithdrawal(BOND - MIN_BOND);
+        vm.warp(vm.getBlockTimestamp() + 30 days); // matured, left pending
+        _makeNegligent();
+
+        vm.prank(curator);
+        vm.expectRevert(PactManager.WithdrawalLocked.selector);
+        pact.executeBondWithdrawal();
+
+        vm.prank(reporter);
+        pact.slash(curator);
+        assertEq(_bond(), BOND / 2, "slashed on the whole bond");
+        vm.prank(curator);
+        pact.executeBondWithdrawal(); // what is left can leave once the slash has landed
+        assertEq(_bond(), 0);
     }
 
     // ---------------------------------------------------------------- slash
@@ -116,7 +148,7 @@ contract BondSlashTest is PactBase {
         uint256 toVault = BOND * SLASH_BPS / 10_000 * (10_000 - BOUNTY_BPS) / 10_000; // 45e18
         assertEq(v0After - v0Before, toVault, "share value up by slash - bounty");
 
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         vm.expectRevert(PactManager.CuratorIsSuspended.selector);
         pact.rebalance(-900, -300);
@@ -142,7 +174,7 @@ contract BondSlashTest is PactBase {
 
         // Same episode: still out of range, another swap restarts the clock, time passes...
         _swap(true, 1e18, -660);
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         vm.prank(reporter);
         vm.expectRevert(PactManager.NotNegligent.selector);
         pact.slash(curator);
@@ -162,7 +194,7 @@ contract BondSlashTest is PactBase {
 
         key = k2;
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         m2.slash(curator);
         assertEq(m2.curatorInfo(curator).bond, 0);
         assertTrue(m2.curatorInfo(curator).suspended);
@@ -184,7 +216,7 @@ contract BondSlashTest is PactBase {
         pact.rebalance(-240, 240);
         pact.postBond(1e18);
         pact.requestBondWithdrawal(1e18);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         pact.executeBondWithdrawal();
         vm.stopPrank();
 
@@ -192,14 +224,5 @@ contract BondSlashTest is PactBase {
         assertGe(n0 + n1 + 10, t0 + t1, "LP assets unchanged");
         assertEq(_bal(currency0, curator), c0, "curator only got its own bond back");
         assertEq(_bal(currency1, curator), c1);
-    }
-
-    function _approveAll(address spender) internal {
-        _approve(currency0, spender);
-        _approve(currency1, spender);
-    }
-
-    function _approve(Currency c, address spender) internal {
-        MockERC20(Currency.unwrap(c)).approve(spender, type(uint256).max);
     }
 }

@@ -37,13 +37,16 @@ interface IWETH {
 ///
 /// Tokens:
 ///   Sepolia: Circle's USDC (6 decimals) and WETH9 (18 decimals). The broadcaster needs USDC from
-///            https://faucet.circle.com (default seed: 8 USDC with demo curators, 2 without) and Sepolia ETH (it wraps what it needs: ~0.11 ETH with demo curators, ~0.04 without).
+///            https://faucet.circle.com (default seed: 8 USDC with demo curators, 2 without) and Sepolia ETH (it wraps
+///            what it needs: ~0.11 ETH with demo curators, ~0.04 without, and tops each demo curator wallet up to
+///            CURATOR_GAS, 0.05 ETH, for gas).
 ///   Anvil:   mock tokens with the same symbols and decimals, minted freely.
 ///
 /// Environment (all optional): PACT_USDC, PACT_WETH, PACT_ROUTER, PACT_ETH_PRICE (default 3000),
 ///   DEMO_USDC_PER_VAULT (in USDC, default 2 on Sepolia and 10000 locally), DEMO_CURATOR_KEYS
 ///
 /// Anvil:   forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <anvil key>
+///          (script/local-demo.sh needs the demo curators: DEMO_CURATOR_KEYS=<anvil key 1>,<anvil key 2>, see its header)
 /// Sepolia: forge script script/DeployPact.s.sol --rpc-url $SEPOLIA_RPC_URL --account pact-deployer --broadcast \
 ///            --slow --gas-estimate-multiplier 1000
 contract DeployPact is Script {
@@ -56,6 +59,10 @@ contract DeployPact is Script {
     // Seat holders pay tax from their bond, so they post the minimum plus 30 days of tax at the initial seat price
     // (20 × minimum at 1% per day): otherwise the first day's tax would drop them below the minimum.
     uint256 constant SEAT_BOND = BOND + (BOND * 20) * 100 / 10_000 * 30;
+    // ETH each demo curator wallet is topped up to for gas. The Sepolia command's 10x gas multiplier gives a curator's
+    // `register` a gas limit of about 2M, and a node only accepts a transaction when the sender's balance covers
+    // gas limit × max fee per gas: 0.05 ETH covers a curator's seven transactions up to a max fee of about 15 gwei.
+    uint256 constant CURATOR_GAS = 0.05 ether;
 
     IPoolManager poolManager;
     PoolSwapTest router;
@@ -125,10 +132,7 @@ contract DeployPact is Script {
         factory = new PactFactory(poolManager, registry, address(new PactManager()));
         registry.setFactory(address(factory));
 
-        uint160 flags = uint160(
-            Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.AFTER_SWAP_FLAG
-        );
+        uint160 flags = uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG);
         bytes memory args = abi.encode(poolManager, address(factory));
         (address expected, bytes32 salt) = HookMiner.find(CREATE2_FACTORY, flags, type(PactHook).creationCode, args);
         hook = new PactHook{salt: salt}(poolManager, address(factory));
@@ -177,8 +181,8 @@ contract DeployPact is Script {
 
         // Gas money and bond WETH for the throwaway curator wallets (testnet only).
         vm.startBroadcast();
-        if (c1.balance < 0.005 ether) payable(c1).transfer(0.01 ether);
-        if (c2.balance < 0.005 ether) payable(c2).transfer(0.01 ether);
+        if (c1.balance < CURATOR_GAS) payable(c1).transfer(CURATOR_GAS - c1.balance);
+        if (c2.balance < CURATOR_GAS) payable(c2).transfer(CURATOR_GAS - c2.balance);
         weth.transfer(c1, SEAT_BOND + 2 * BOND); // c1 curates three vaults (one seat)
         weth.transfer(c2, BOND);
         vm.stopBroadcast();
@@ -192,9 +196,10 @@ contract DeployPact is Script {
         (address av, address am) = factory.createVault(
             _params(_cfg(PactManager.Mode.Approval, 0), _list(c1), string.concat("Pact Approval ", _pair()), "pAPPR")
         );
+        // `threshold` counts approvals from curators other than the proposer, so 1 makes this vault 2-of-3.
         (address cv, address cm) = factory.createVault(
             _params(
-                _cfg(PactManager.Mode.Collaborative, 2),
+                _cfg(PactManager.Mode.Collaborative, 1),
                 _list3(me, c1, c2),
                 string.concat("Pact 2-of-3 ", _pair()),
                 "pCOLL"

@@ -2,9 +2,11 @@
 # Plays out the PactLiquidity demo story on a local anvil chain (DEMO ONLY, anvil's public test keys).
 #
 #   anvil &
-#   DEMO_CURATOR_KEYS=$K1,$K2 forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key $K0
+#   DEMO_CURATOR_KEYS=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d,0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a \
+#     forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast \
+#     --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
 #   (cd web && npm run sync)
-#   ./script/local-demo.sh
+#   ./script/local-demo.sh          # RPC=http://127.0.0.1:<port> ./script/local-demo.sh for anvil on another port
 #
 # Story: traders generate fees -> the price leaves every vault's range -> Pact Labs fixes Seat A within hours, the
 # approval and 2-of-3 vaults are fixed by proposal -> Range Desk neglects Seat B for a day -> a reporter slashes
@@ -22,6 +24,8 @@ C1=$(cast wallet address $K1); C2=$(cast wallet address $K2); C0=$(cast wallet a
 FACTORY=$(node -e "console.log(require('./web/src/generated/deployments.json')['31337'].factory)")
 ROUTER=$(node -e "console.log(require('./web/src/generated/deployments.json')['31337'].router)")
 field() { cast call "$FACTORY" "vaultAt(uint256)((address,address,address,uint64))" "$1" --rpc-url "$RPC" | tr -d '()' | cut -d, -f"$2" | tr -d ' '; }
+VAULTS=$(cast call "$FACTORY" "vaultCount()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
+[ "$VAULTS" -ge 4 ] || { echo "Found $VAULTS vault(s), the story needs 4: deploy with DEMO_CURATOR_KEYS as shown above." >&2; exit 1; }
 SEAT_A_M=$(field 0 2); SEAT_B_V=$(field 1 1); SEAT_B_M=$(field 1 2); APPR_M=$(field 2 2); COLL_M=$(field 3 2)
 
 send() { local key=$1; shift; cast send --private-key "$key" --rpc-url "$RPC" "$@" >/dev/null; }
@@ -42,8 +46,7 @@ warp 7200;  send $K1 "$APPR_M" "propose(int24,int24)" -- $NEW_LO $NEW_HI        
             send $K0 "$APPR_M" "execute(uint256)" "$APPR_ID"
 COLL_ID=$(cast call "$COLL_M" "proposalCount()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
 warp 14400; send $K1 "$COLL_M" "propose(int24,int24)" -- $NEW_LO $NEW_HI           # 2-of-3 vault: 6.5 hours
-            send $K2 "$COLL_M" "approve(uint256)" "$COLL_ID"
-            send $K0 "$COLL_M" "approve(uint256)" "$COLL_ID"
+            send $K2 "$COLL_M" "approve(uint256)" "$COLL_ID"   # second signer
             send $K0 "$COLL_M" "execute(uint256)" "$COLL_ID"
 echo "4/7 Range Desk neglects Seat B for over a day"; warp 64000
 echo "5/7 a reporter slashes Range Desk on Seat B";  send $K3 "$SEAT_B_M" "slash(address)" "$C1"

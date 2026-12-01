@@ -8,6 +8,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 
 import {PactVault} from "./PactVault.sol";
 import {PactVaultDeployer} from "./PactVaultDeployer.sol";
@@ -27,9 +28,10 @@ import {ICuratorRegistry} from "./interfaces/ICuratorRegistry.sol";
 contract PactFactory {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
+    using LPFeeLibrary for uint24;
 
     struct CreateParams {
-        PoolKey key; // must use `hook`; created with `initializePool` if it doesn't exist yet
+        PoolKey key; // must use `hook` and a static LP fee; created with `initializePool` if it doesn't exist yet
         int24 minWidthTicks;
         int24 maxWidthTicks;
         uint32 minRebalanceInterval;
@@ -68,6 +70,7 @@ contract PactFactory {
     error WrongHook();
     error UnknownVault();
     error CannotPrune();
+    error DynamicFeeNotSupported();
 
     event VaultCreated(
         address indexed vault, address indexed manager, address indexed owner, PoolId poolId, PactManager.Mode mode
@@ -90,8 +93,10 @@ contract PactFactory {
     }
 
     /// @notice Creates a Pact pool (a v4 pool using the Pact hook) if it doesn't exist yet.
+    /// @dev Static LP fees only: the hook never sets an LP fee, so a dynamic-fee pool would charge none.
     function initializePool(PoolKey calldata key, uint160 sqrtPriceX96) external returns (bool created) {
         if (address(key.hooks) != address(hook) || address(hook) == address(0)) revert WrongHook();
+        if (key.fee.isDynamicFee()) revert DynamicFeeNotSupported();
         (uint160 current,,,) = poolManager.getSlot0(key.toId());
         if (current != 0) return false;
         poolManager.initialize(key, sqrtPriceX96);
@@ -102,6 +107,7 @@ contract PactFactory {
     function createVault(CreateParams calldata p) external returns (address vault, address manager) {
         if (address(hook) == address(0)) revert HookNotSet();
         if (address(p.key.hooks) != address(hook)) revert WrongHook();
+        if (p.key.fee.isDynamicFee()) revert DynamicFeeNotSupported();
 
         manager = Clones.clone(managerImplementation);
         vault = PactVaultDeployer.deploy(
@@ -141,7 +147,8 @@ contract PactFactory {
     }
 
     /// @notice Frees the pool slot of a vault that never received a deposit, `PRUNE_AFTER` after creation.
-    ///         Stops anyone from filling a pool's vault slots with empty vaults. Callable by anyone.
+    ///         Stops anyone from filling a pool's vault slots with empty vaults. Callable by anyone. The hook stops
+    ///         tracking the pruned vault, so its manager reports deposits closed from then on.
     function pruneVault(address vault) external {
         uint256 i = indexOf[vault];
         if (i == 0) revert UnknownVault();

@@ -1,0 +1,39 @@
+name: Mechanism question
+description: Ask how Pact works, or discuss a design choice.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The mechanism is described in the [README](https://github.com/Anuoluwapo25/pact-keeper/blob/main/README.md) and in [ARCHITECTURE.md](https://github.com/Anuoluwapo25/pact-keeper/blob/main/ARCHITECTURE.md). The [Known limitations](https://github.com/Anuoluwapo25/pact-keeper/blob/main/README.md#known-limitations) list what is already known.
+
+        If your question is about a way to take funds or avoid a slash, report it privately instead, as the [security policy](https://github.com/Anuoluwapo25/pact-keeper/blob/main/SECURITY.md) explains.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Hook clock and uptime record
+        - Seat market (Harberger seats)
+        - Bonds and slashing
+        - Management modes and proposals
+        - Mandate and rebalancing
+        - Vault accounting (shares, fees, deposits, withdrawals)
+        - Factory, pools and the curator registry
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What you want to know or propose. Name the contract and function if you can.
+    validations:
+      required: true
+  - type: checkboxes
+    id: read
+    attributes:
+      label: Before you ask
+      options:
+        - label: I read the README, ARCHITECTURE.md and the Known limitations.
+          required: true

@@ -20,8 +20,8 @@ contract PactFlowTest is PactBase {
             _swap(false, 10e18, 120);
         }
 
-        vm.warp(block.timestamp + 2 hours);
-        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + 2 hours);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         pact.rebalance(-240, 360);
         assertEq(_oor(), 0);

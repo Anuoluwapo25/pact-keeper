@@ -1,17 +1,24 @@
 name: Test Suite
 
 on:
+  push:
+  pull_request:
   workflow_dispatch:
-  # push:
-  # pull_request:
-
-env:
-  FOUNDRY_PROFILE: ci
 
 jobs:
-  test:
-    name: Foundry Project
+  contracts:
+    name: Contracts (${{ matrix.compiler }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: solar
+            profile: ci
+          - compiler: solc
+            profile: default
+    env:
+      FOUNDRY_PROFILE: ${{ matrix.profile }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,15 +27,32 @@ jobs:
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.10.0
 
       - name: Build
         run: |
           forge --version
+          solar --version
           forge build --sizes
-        id: build
 
       - name: Test
-        run: |
-          forge test -vvv
-        id: test
+        run: forge test -vvv
+
+  web:
+    name: Web app
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
