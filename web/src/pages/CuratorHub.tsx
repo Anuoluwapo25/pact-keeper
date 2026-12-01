@@ -135,30 +135,32 @@ function Hub({ account }: { account: Address }) {
                 ) : mine.length === 0 ? (
                   <p className="fine">You’re not a curator of any vault yet. Vault owners choose curators when they create a vault, or add them later.</p>
                 ) : (
-                  <table className="table">
-                    <thead><tr><th>Vault</th><th>Mode</th><th>Your status</th><th className="num-col">Your bond</th></tr></thead>
-                    <tbody>
-                      {mine.map((v) => {
-                        const me = v.curators.find((c) => sameAddr(c.address, account))!
-                        const holder = !!v.seat && sameAddr(v.seat.holder, account)
-                        return (
-                          <tr key={v.address}>
-                            <td><Link to={`/vaults/${v.address}`} className="vault-cell"><PairIcon a={v.market.base} b={v.market.quote} size={22} /><strong>{v.name}</strong></Link></td>
-                            <td>{MODE_NAME[v.config.mode]}</td>
-                            <td>
-                              {!me.active ? <Badge tone="neutral">Removed</Badge> : me.suspended ? <Badge tone="negative">Suspended</Badge> : me.bond - (holder ? v.seat!.taxOwed : 0n) < v.config.minBond ? <Badge tone="warning">Needs bond</Badge> : <Badge tone="positive">Bonded</Badge>}
-                              {holder && me.active && !me.suspended && (
-                                <div className="subtle" style={{ fontSize: 12.5, marginTop: 4 }}>
-                                  Your seat: {fmtNum(bondAmount(v, v.seat!.price))} {bondSymbol(v)}, tax {fmtNum(bondAmount(v, v.seat!.taxPerDay))} {bondSymbol(v)}/day. Uptime {fmtPct(v.perf.uptime, 0)}.
-                                </div>
-                              )}
-                            </td>
-                            <td className="num-col num">{fmtNum(bondAmount(v, me.bond))} / {fmtNum(bondAmount(v, v.config.minBond))} {bondSymbol(v)}</td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
+                  <div className="workspace-table-scroll" role="region" aria-label="Your vaults" tabIndex={0}>
+                    <table className="table">
+                      <thead><tr><th>Vault</th><th>Mode</th><th>Your status</th><th className="num-col">Your bond</th></tr></thead>
+                      <tbody>
+                        {mine.map((v) => {
+                          const me = v.curators.find((c) => sameAddr(c.address, account))!
+                          const holder = !!v.seat && sameAddr(v.seat.holder, account)
+                          return (
+                            <tr key={v.address}>
+                              <td><Link to={`/vaults/${v.address}`} className="vault-cell"><PairIcon a={v.market.base} b={v.market.quote} size={22} /><strong>{v.name}</strong></Link></td>
+                              <td>{MODE_NAME[v.config.mode]}</td>
+                              <td>
+                                {!me.active ? <Badge tone="neutral">Removed</Badge> : me.suspended ? <Badge tone="negative">Suspended</Badge> : me.bond - (holder ? v.seat!.taxOwed : 0n) < v.config.minBond ? <Badge tone="warning">Needs bond</Badge> : <Badge tone="positive">Bonded</Badge>}
+                                {holder && me.active && !me.suspended && (
+                                  <div className="subtle" style={{ fontSize: 12.5, marginTop: 4 }}>
+                                    Your seat: {fmtNum(bondAmount(v, v.seat!.price))} {bondSymbol(v)}, tax {fmtNum(bondAmount(v, v.seat!.taxPerDay))} {bondSymbol(v)}/day. Uptime {fmtPct(v.perf.uptime, 0)}.
+                                  </div>
+                                )}
+                              </td>
+                              <td className="num-col num">{fmtNum(bondAmount(v, me.bond))} / {fmtNum(bondAmount(v, v.config.minBond))} {bondSymbol(v)}</td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </Card>
               <Card title="Seats you could take" action={<Link className="text-btn" to="/league">League</Link>}>

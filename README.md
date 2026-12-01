@@ -1,3 +1,5 @@
+![Pact — Liquidity, on record.](.github/pact-banner.webp)
+
 # PactLiquidity
 
 Pact is accountable liquidity for Uniswap v4: a hook and vaults for LPs who hand their position to a curator, where the hook measures how long the position stays in range and anyone can slash a curator who leaves it out of range past the vault's limit.
@@ -244,6 +246,8 @@ send --sig "withdraw(address)" "$VAULT"
 ```
 
 ## Web app
+
+[![Pact’s landing page with the cobalt and titanium range sculpture beside “Liquidity, on record.”](web/preview.webp)](#about-10-minutes-run-the-local-demo)
 
 [`web/`](web/) is a React + viem app. It contains:
 

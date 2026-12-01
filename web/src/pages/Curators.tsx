@@ -4,7 +4,7 @@ import { bondAmount, bondSymbol, listCurators, listVaults, readActivity, readCur
 import { useLoad, useNow } from '../lib/app'
 import { Link, navigate } from '../lib/router'
 import { AddrLink, PageHead } from '../components/Shell'
-import { Avatar, Badge, Card, Empty, Loading, PairIcon, ReadError, Stat, Tag } from '../ui'
+import { Avatar, Badge, Card, Empty, Icon, Loading, PairIcon, ReadError, Stat, Tag } from '../ui'
 import { fmtDuration, fmtNum, shortAddr } from '../format'
 import { sameAddr } from '../lib/chain'
 
@@ -37,19 +37,20 @@ export default function Curators() {
     <>
       <PageHead
         title="Curators"
-        lede="Judge curators by what they did on-chain, not what they say."
+        lede="Review each curator’s active vaults, bond, and on-chain history."
         action={<Link className="btn btn-secondary" to="/curator">Become a curator</Link>}
       />
 
       <div className="legend-row">
-        <Tag kind="onchain" /> <span className="subtle">Recorded by Pact contracts as a side effect of real actions.</span>
-        <Tag kind="self" /> <span className="subtle">Written by the curator. Not verified.</span>
+        <Tag kind="onchain" /> <span className="subtle">Activity recorded by Pact contracts.</span>
+        <Tag kind="self" /> <span className="subtle">Profile details supplied by the curator.</span>
       </div>
 
-      <ReadError what="curators" load={load} />
-
-      <div className="toolbar">
-        <input className="search" placeholder="Search by name or address" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search curators" />
+      {curators && <div className="toolbar">
+        <label className="workspace-search">
+          <Icon name="search" size={17} />
+          <input type="search" className="search" placeholder="Search by name or address" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search curators" />
+        </label>
         <label className="sort">
           <span className="subtle">Sort by</span>
           <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
@@ -59,7 +60,9 @@ export default function Curators() {
             <option value="slashes">Fewest slashes</option>
           </select>
         </label>
-      </div>
+      </div>}
+
+      <ReadError what="curators" load={load} />
 
       {!curators ? (
         !load.error && <div className="card"><Loading what="curators" className="sk-chart" /></div>
@@ -74,11 +77,11 @@ export default function Curators() {
       ) : (
         <div className="curator-grid">
           {shown.map((c) => (
-            <article key={c.address} className="card curator-card" onClick={() => navigate(`/curators/${c.address}`)}>
+            <article key={c.address} className="card curator-card">
               <header className="curator-card-head">
                 <Avatar address={c.address} size={40} />
                 <div>
-                  <Link to={`/curators/${c.address}`} className="curator-name" onClick={(e) => e.stopPropagation()}>{c.name}</Link>
+                  <Link to={`/curators/${c.address}`} className="curator-name">{c.name}</Link>
                   <span className="subtle mono">{shortAddr(c.address)}</span>
                 </div>
                 {c.stats.slashes > 0 ? <Badge tone="negative">Slashed {c.stats.slashes}×</Badge> : <Badge tone="positive">Never slashed</Badge>}
@@ -178,21 +181,23 @@ export function CuratorProfilePage({ address }: { address: string }) {
             {seats.length === 0 ? (
               <p className="fine">Not a curator of any vault yet.</p>
             ) : (
-              <table className="table">
-                <thead><tr><th>Vault</th><th>Mode</th><th>Status</th><th className="num-col">Bond</th></tr></thead>
-                <tbody>
-                  {seats.map(({ vault, seat }) => (
-                    <tr key={vault.address} className="clickable" onClick={() => navigate(`/vaults/${vault.address}`)}>
-                      <td><Link to={`/vaults/${vault.address}`} className="vault-cell" onClick={(e) => e.stopPropagation()}><PairIcon a={vault.market.base} b={vault.market.quote} size={22} /><span><strong>{vault.name}</strong></span></Link></td>
-                      <td>{MODE_NAME[vault.config.mode]}</td>
-                      <td>
-                        {!seat.active ? <Badge tone="neutral">Left</Badge> : seat.suspended ? <Badge tone="negative">Suspended</Badge> : seat.slashable ? <Badge tone="negative">Slashable</Badge> : vault.inRange ? <Badge tone="positive">In range</Badge> : <Badge tone="warning">Out of range</Badge>}
-                      </td>
-                      <td className="num-col num">{fmtNum(bondAmount(vault, seat.bond))} {bondSymbol(vault)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <div className="workspace-table-scroll" role="region" aria-label="Vaults managed by this curator" tabIndex={0}>
+                <table className="table">
+                  <thead><tr><th>Vault</th><th>Mode</th><th>Status</th><th className="num-col">Bond</th></tr></thead>
+                  <tbody>
+                    {seats.map(({ vault, seat }) => (
+                      <tr key={vault.address} className="clickable" onClick={() => navigate(`/vaults/${vault.address}`)}>
+                        <td><Link to={`/vaults/${vault.address}`} className="vault-cell" onClick={(e) => e.stopPropagation()}><PairIcon a={vault.market.base} b={vault.market.quote} size={22} /><span><strong>{vault.name}</strong></span></Link></td>
+                        <td>{MODE_NAME[vault.config.mode]}</td>
+                        <td>
+                          {!seat.active ? <Badge tone="neutral">Left</Badge> : seat.suspended ? <Badge tone="negative">Suspended</Badge> : seat.slashable ? <Badge tone="negative">Slashable</Badge> : vault.inRange ? <Badge tone="positive">In range</Badge> : <Badge tone="warning">Out of range</Badge>}
+                        </td>
+                        <td className="num-col num">{fmtNum(bondAmount(vault, seat.bond))} {bondSymbol(vault)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </Card>
           <Card title="Activity" action={<Tag kind="onchain">From events</Tag>}>

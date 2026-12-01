@@ -3,13 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="PactLiquidity: curated Uniswap v4 liquidity under an on-chain mandate, with a slashable curator bond." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111114'/%3E%3Cpath d='M10 22V10h7a4 4 0 0 1 0 8h-7' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-    <script>try{var t=localStorage.getItem("pact-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
-    <title>Pact · Accountable liquidity</title>
+    <meta name="description" content="Explore Uniswap v4 vaults, compare curators by their on-chain record, and choose the rules for your liquidity." />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="/pact-mark.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <script>
+      {
+        let preference
+        try { preference = localStorage.getItem('pact-theme') } catch { /* Storage can be disabled. */ }
+        const root = document.documentElement
+        root.dataset.themePref = preference === 'dark' || preference === 'light' ? preference : 'system'
+        root.dataset.theme = root.dataset.themePref === 'system'
+          ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : root.dataset.themePref
+        root.style.colorScheme = root.dataset.theme
+      }
+    </script>
+    <title>Pact · Delegated liquidity on Uniswap v4</title>
   </head>
   <body>
     <div id="root"></div>

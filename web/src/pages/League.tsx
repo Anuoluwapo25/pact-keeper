@@ -40,7 +40,7 @@ export default function League() {
     <>
       <PageHead
         title="Curator league"
-        lede="Ranked by what the chain recorded. Nothing self-reported."
+        lede="Rank vaults by time in range, fees earned, or value managed."
       />
 
       <ReadError what="the league" load={load} />
@@ -66,11 +66,11 @@ export default function League() {
             {ranked.slice(0, 3).map((v, i) => {
               const c = lead(v)
               return (
-                <article key={v.address} className={`podium-card podium-${i + 1}`} onClick={() => navigate(`/vaults/${v.address}`)}>
+                <article key={v.address} className={`podium-card podium-${i + 1}`}>
                   <span className="podium-rank">#{i + 1}</span>
                   <UptimeRing value={v.perf.uptime} size={84} />
                   <span className="subtle podium-ring-label">vault uptime</span>
-                  <Link to={`/vaults/${v.address}`} className="podium-name" onClick={(e) => e.stopPropagation()}>{v.name}</Link>
+                  <Link to={`/vaults/${v.address}`} className="podium-name">{v.name}</Link>
                   {c && (
                     <span className="podium-curator">
                       <Avatar address={c.address} size={20} />
@@ -92,8 +92,8 @@ export default function League() {
             })}
           </section>
 
-          <div className="table-card card">
-            <table className="table">
+          <div className="table-card card league-table" role="region" aria-label="Vault rankings" tabIndex={0}>
+            <table className="table" aria-label="Vault rankings">
               <thead>
                 <tr>
                   <th>#</th>

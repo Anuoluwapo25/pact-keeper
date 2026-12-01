@@ -120,8 +120,7 @@ function Vault({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
     setTarget(undefined)
     const el = document.getElementById(target.id) ?? (target.panel ? document.getElementById(target.panel) : null)
     if (!el) return
-    const nav = document.querySelector('header.nav')
-    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - (nav ? nav.getBoundingClientRect().height : 0) - 12)
+    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 12)
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
     el.focus({ preventScroll: true })
   }, [target])

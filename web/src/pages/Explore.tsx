@@ -5,7 +5,7 @@ import { UptimeCell, fmtPct } from '../components/Perf'
 import { useLoad } from '../lib/app'
 import { Link, navigate } from '../lib/router'
 import { PageHead } from '../components/Shell'
-import { Avatar, Badge, Empty, Loading, PairIcon, ReadError, Stat } from '../ui'
+import { Avatar, Badge, Empty, Icon, Loading, PairIcon, ReadError, Stat } from '../ui'
 import { fmtNum, fmtPrice } from '../format'
 import { approvalsText, vaultStatus } from '../status'
 
@@ -51,38 +51,41 @@ export default function Explore() {
   return (
     <>
       <PageHead
-        title="Vaults"
-        lede="Pick a curator you can verify. Withdraw any time."
+        title="Vault directory"
+        lede="Compare vaults by management rules, time in range, and fees."
         action={<Link className="btn btn-primary" to="/create">Create a vault</Link>}
       />
 
       <section className="figures" aria-label="Protocol">
-        <Stat label="Vaults" value={vaults ? vaults.length : '—'} sub={`${pools.length} pool${pools.length === 1 ? '' : 's'}`} />
+        <Stat label="Vaults" value={vaults ? vaults.length : '—'} sub={vaults ? `${pools.length} pool${pools.length === 1 ? '' : 's'}` : 'Across Pact pools'} />
         <Stat label="Value in vaults" value={vaults ? (quotes.size === 1 ? `${fmtNum(tvl)} ${[...quotes][0]}` : `${quotes.size} quote tokens`) : '—'} sub="At current pool prices" />
         <Stat label="Active curators" value={vaults ? curators.size : '—'} sub="Across all vaults" />
         <Stat label="Curator bonds at stake" value={vaults ? (bondSyms.size === 1 ? `${fmtNum(bonded)} ${[...bondSyms][0]}` : '—') : '—'} sub="Slashable for negligence" />
       </section>
 
-      <ReadError what="vaults" load={load} />
-
-      <div className="toolbar">
+      {vaults && <div className="toolbar">
         <div className="chips" role="group" aria-label="Filter by management mode">
           {FILTERS.map((f) => (
             <button key={String(f.value)} type="button" aria-pressed={filter === f.value} className={filter === f.value ? 'chip active' : 'chip'} onClick={() => setFilter(f.value)}>
               <span>{f.label}</span>
-              {vaults && <span className="chip-count">{counts[f.value]}</span>}
+              <span className="chip-count">{counts[f.value]}</span>
             </button>
           ))}
         </div>
-        <input
-          type="search"
-          className="search"
-          placeholder="Search vaults, pairs, curators…"
-          aria-label="Search vaults"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </div>
+        <label className="workspace-search">
+          <Icon name="search" size={17} />
+          <input
+            type="search"
+            className="search"
+            placeholder="Vault, pair, or curator"
+            aria-label="Search vaults"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+      </div>}
+
+      <ReadError what="vaults" load={load} />
 
       {!vaults ? (load.error ? null :
         <div className="card"><Loading what="vaults" className="sk-chart" /></div>
@@ -97,24 +100,24 @@ export default function Explore() {
           </Empty>
         )
       ) : (
-        <div className="table-card card">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Vault</th>
-                <th>Management</th>
-                <th>Curators</th>
-                <th>Uptime</th>
-                <th className="num-col">Fee APR</th>
-                <th className="num-col">Value</th>
-                <th>Status</th>
+        <div className="table-card card directory-table">
+          <table className="table" role="table" aria-label="Vault directory">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader">Vault</th>
+                <th scope="col" role="columnheader">Management</th>
+                <th scope="col" role="columnheader">Curators</th>
+                <th scope="col" role="columnheader">Uptime</th>
+                <th scope="col" role="columnheader" className="num-col">Fee APR</th>
+                <th scope="col" role="columnheader" className="num-col">Value</th>
+                <th scope="col" role="columnheader">Status</th>
                 <th aria-hidden="true" />
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {shown.map((v) => (
-                <tr key={v.address} onClick={() => navigate(`/vaults/${v.address}`)} className="clickable">
-                  <td>
+                <tr role="row" key={v.address} onClick={() => navigate(`/vaults/${v.address}`)} className="clickable">
+                  <td role="cell">
                     <Link to={`/vaults/${v.address}`} className="vault-cell" onClick={(e) => e.stopPropagation()}>
                       <PairIcon a={v.market.base} b={v.market.quote} size={32} />
                       <span>
@@ -123,15 +126,15 @@ export default function Explore() {
                       </span>
                     </Link>
                   </td>
-                  <td>
+                  <td role="cell" data-label="Management">
                     <ModeLabel v={v} />
                   </td>
-                  <td><CuratorStack v={v} /></td>
-                  <td><UptimeCell v={v} /></td>
-                  <td className="num-col num">{fmtPct(v.perf.feeApr)}</td>
-                  <td className="num-col num"><strong>{fmtNum(v.tvl)}</strong> <span className="subtle">{v.market.quote}</span></td>
-                  <td><StatusBadge v={v} /></td>
-                  <td className="num-col">
+                  <td role="cell" data-label="Curators"><CuratorStack v={v} /></td>
+                  <td role="cell" data-label="Uptime"><UptimeCell v={v} /></td>
+                  <td role="cell" data-label="Fee APR" className="num-col num">{fmtPct(v.perf.feeApr)}</td>
+                  <td role="cell" data-label="Value" className="num-col num"><strong>{fmtNum(v.tvl)}</strong> <span className="subtle">{v.market.quote}</span></td>
+                  <td role="cell" data-label="Status"><StatusBadge v={v} /></td>
+                  <td role="cell" className="num-col">
                     <span className="row-arrow" aria-hidden="true">
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
                     </span>

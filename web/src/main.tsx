@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useRef } from 'react'
+import { lazy, StrictMode, Suspense, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import { AppProvider } from './lib/app'
@@ -7,12 +7,13 @@ import { Shell } from './components/Shell'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import Landing from './Landing'
 import Explore from './pages/Explore'
-import VaultPage from './pages/VaultPage'
 import Curators, { CuratorProfilePage } from './pages/Curators'
-import CreateVault from './pages/CreateVault'
-import CuratorHub from './pages/CuratorHub'
 import League from './pages/League'
-import { Empty } from './ui'
+import { Empty, Loading } from './ui'
+
+const VaultPage = lazy(() => import('./pages/VaultPage'))
+const CreateVault = lazy(() => import('./pages/CreateVault'))
+const CuratorHub = lazy(() => import('./pages/CuratorHub'))
 
 const TITLES: [RegExp, string][] = [
   [/^\/app$/, 'Vaults'],
@@ -28,8 +29,7 @@ function Routes() {
   const path = usePath().replace(/\/+$/, '') || '/'
   const legacyVault = new URLSearchParams(location.search).get('vault')
   // A new page drops focus to the body, or leaves it on the nav link that was clicked; start keyboard focus and screen
-  // readers on the page instead, unless it already moved focus into itself (a link to a proposal, say). Landing has
-  // no <main> and opens like a fresh load.
+  // readers on the page instead, unless it already moved focus into itself (a link to a proposal, say).
   const shown = useRef(path)
   useEffect(() => {
     if (shown.current === path) return
@@ -50,7 +50,7 @@ function Routes() {
   else if (path === '/create') page = <CreateVault />
   else if (path === '/curator') page = <CuratorHub />
   else page = <Empty title="Page not found" action={<Link className="btn btn-secondary btn-sm" to="/app">Go to vaults</Link>} />
-  return <Shell>{page}</Shell>
+  return <Shell><Suspense fallback={<Loading what="page" className="sk-chart" />}>{page}</Suspense></Shell>
 }
 
 createRoot(document.getElementById('root')!).render(
