@@ -3,7 +3,7 @@ import { bondAmount, bondSymbol, listCurators, listVaults, type CuratorProfile, 
 import { DEPLOYMENT, GITHUB, NETWORK_NAME, IS_LOCAL } from './lib/config'
 import { Link } from './lib/router'
 import { AddrLink } from './components/Shell'
-import { Icon, Logo } from './ui'
+import { Icon, Logo, ThemeToggle } from './ui'
 import { UptimeRing, fmtPct } from './components/Perf'
 import { fmtNum } from './format'
 
@@ -41,6 +41,7 @@ export default function Landing() {
             <a href="#guarantees">Guarantees</a>
             <a href={GITHUB} target="_blank" rel="noreferrer">GitHub</a>
           </nav>
+          <ThemeToggle className="theme-toggle-hero" />
           <Link className="btn btn-primary btn-sm" to="/app">Launch app</Link>
         </header>
 

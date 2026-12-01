@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useApp } from '../lib/app'
 import { Link, usePath } from '../lib/router'
 import { DEPLOYMENT, GITHUB, IS_LOCAL, NETWORK_NAME, explorerAddress, explorerTx } from '../lib/config'
-import { Logo } from '../ui'
+import { Logo, ThemeToggle } from '../ui'
 import { shortAddr } from '../format'
 
 const NAV = [
@@ -32,6 +32,7 @@ export function Shell({ children }: { children: ReactNode }) {
             ))}
           </nav>
           <div className="nav-right">
+            <ThemeToggle />
             <span className="network"><span className="network-dot" />{NETWORK_NAME}</span>
             {account ? (
               chainOk ? (

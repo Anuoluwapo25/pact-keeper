@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { fmtNum, fmtPrice, shortAddr, tokenColor } from './format'
 import type { Market } from './lib/market'
+import { useTheme, type ThemePref } from './lib/theme'
 
 // ---------------------------------------------------------------- primitives
 
@@ -272,6 +273,9 @@ export function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
 // ---------------------------------------------------------------- icons (24px grid, stroke)
 
 const ICONS: Record<string, ReactNode> = {
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4" /></>,
+  moon: <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z" />,
+  monitor: <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>,
   users: <><circle cx="9" cy="8" r="3.2" /><path d="M3.5 19c.6-3.2 2.9-5 5.5-5s4.9 1.8 5.5 5" /><path d="M15.5 5.2a3 3 0 0 1 0 5.6M17.5 14.4c1.6.6 2.7 2.1 3 4.6" /></>,
   sliders: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
   vote: <><rect x="4" y="11" width="16" height="9" rx="2" /><path d="M8 11V6.5A1.5 1.5 0 0 1 9.5 5h5A1.5 1.5 0 0 1 16 6.5V11" /><path d="m9.5 8 1.6 1.5L14.5 6.5" /></>,
@@ -292,5 +296,20 @@ export function Icon({ name, size = 20 }: { name: keyof typeof ICONS | string; s
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {ICONS[name]}
     </svg>
+  )
+}
+
+const THEME_NEXT: Record<ThemePref, ThemePref> = { system: 'light', light: 'dark', dark: 'system' }
+const THEME_ICON: Record<ThemePref, string> = { system: 'monitor', light: 'sun', dark: 'moon' }
+const THEME_LABEL: Record<ThemePref, string> = { system: 'System theme', light: 'Light theme', dark: 'Dark theme' }
+
+/** Cycles system → light → dark. */
+export function ThemeToggle({ className }: { className?: string }) {
+  const [pref, setPref] = useTheme()
+  const label = `${THEME_LABEL[pref]} (switch to ${THEME_LABEL[THEME_NEXT[pref]].toLowerCase()})`
+  return (
+    <button type="button" className={`theme-toggle${className ? ` ${className}` : ''}`} onClick={() => setPref(THEME_NEXT[pref])} aria-label={label} title={label}>
+      <Icon name={THEME_ICON[pref]} size={17} />
+    </button>
   )
 }
