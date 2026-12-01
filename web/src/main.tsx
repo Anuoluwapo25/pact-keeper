@@ -1,9 +1,10 @@
-import { StrictMode } from 'react'
+import { StrictMode, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import { AppProvider } from './lib/app'
 import { Link, usePath } from './lib/router'
 import { Shell } from './components/Shell'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import Landing from './Landing'
 import Explore from './pages/Explore'
 import VaultPage from './pages/VaultPage'
@@ -26,9 +27,19 @@ const TITLES: [RegExp, string][] = [
 function Routes() {
   const path = usePath().replace(/\/+$/, '') || '/'
   const legacyVault = new URLSearchParams(location.search).get('vault')
+  // A new page drops focus to the body, or leaves it on the nav link that was clicked; start keyboard focus and screen
+  // readers on the page instead, unless it already moved focus into itself (a link to a proposal, say). Landing has
+  // no <main> and opens like a fresh load.
+  const shown = useRef(path)
+  useEffect(() => {
+    if (shown.current === path) return
+    shown.current = path
+    const main = document.querySelector('main')
+    if (main && !main.contains(document.activeElement)) main.focus({ preventScroll: true })
+  }, [path])
   document.title = path === '/' ? 'Pact · Delegated liquidity on Uniswap v4' : `${TITLES.find(([r]) => r.test(path))?.[1] ?? 'Pact'} · Pact`
 
-  if (path === '/' && !legacyVault) return <Landing />
+  if (path === '/' && !legacyVault) return <ErrorBoundary><Landing /></ErrorBoundary>
   let page
   if (legacyVault) page = <VaultPage address={legacyVault} />
   else if (path === '/app') page = <Explore />

@@ -7,7 +7,7 @@ import { DEPLOYMENT } from '../lib/config'
 import { publicClient, readSlot0, sameAddr } from '../lib/chain'
 import { navigate, Link } from '../lib/router'
 import { PageHead } from '../components/Shell'
-import { Avatar, Badge, Card, Check, PairIcon, Tag } from '../ui'
+import { Avatar, Badge, Card, Check, Loading, PairIcon, ReadError, Tag } from '../ui'
 import { fmtDuration, fmtPrice, shortAddr } from '../format'
 import type { Market } from '../lib/market'
 import { keccak256, encodeAbiParameters } from 'viem'
@@ -38,9 +38,12 @@ const poolIdOf = (k: PoolKey) =>
 
 export default function CreateVault() {
   const { account, connect, send, busy, step: txStep } = useApp()
-  const { data: vaults } = useLoad(listVaults, [], 0)
-  const { data: curators } = useLoad(listCurators, [], 0)
+  const vaultsLoad = useLoad('vaults', listVaults, 0)
+  const vaults = vaultsLoad.data
+  const curatorsLoad = useLoad('curators', listCurators, 0)
+  const curators = curatorsLoad.data
   const [step, setStep] = useState(0)
+  const [creating, setCreating] = useState(false)
 
   // ---- pool
   const pairs = useMemo(() => {
@@ -53,16 +56,18 @@ export default function CreateVault() {
   const pair = pairs[pairIdx]
   const tier = FEE_TIERS.find((t) => t.fee === fee)!
   const key: PoolKey | undefined = pair && DEPLOYMENT ? { currency0: pair.c0, currency1: pair.c1, fee, tickSpacing: tier.spacing, hooks: DEPLOYMENT.hook } : undefined
-  // useLoad keeps its last result while a new read is pending or has failed, so each read carries the pool it is
+  // Until a pool's first read arrives, useLoad still returns the previous pool's, so each read carries the pool it is
   // for and only a read of the pool selected now counts.
   const poolId = key ? poolIdOf(key) : undefined
-  const { data: slot0Read } = useLoad(async () => (poolId ? { poolId, ...(await readSlot0(poolId)) } : undefined), [poolId], 15_000)
+  const slot0Load = useLoad(`slot0:${poolId}`, async () => (poolId ? { poolId, ...(await readSlot0(poolId)) } : undefined), 15_000)
+  const slot0Read = slot0Load.data
   const slot0 = slot0Read && slot0Read.poolId === poolId ? slot0Read : undefined
   const poolExists = !!slot0 && slot0.sqrtPriceX96 > 0n
   const vaultsInPool = (vaults ?? []).filter((v) => key && v.poolId === poolIdOf(key)).length
   // A new fee tier starts at the price of an existing pool for the same pair, so the vault isn't born mispriced.
   // Without that price there is nothing safe to start from, so creating a pool waits for it.
-  const { data: refRead } = useLoad(async () => (pair ? { poolId: pair.refPool, ...(await readSlot0(pair.refPool)) } : undefined), [pair?.refPool], 15_000)
+  const refLoad = useLoad(`slot0:${pair?.refPool}`, async () => (pair ? { poolId: pair.refPool, ...(await readSlot0(pair.refPool)) } : undefined), 15_000)
+  const refRead = refLoad.data
   const ref = refRead && refRead.poolId === pair?.refPool && refRead.sqrtPriceX96 > 0n ? refRead : undefined
   const tick = poolExists ? slot0!.tick : ref?.tick ?? 0
   const market = pair?.market
@@ -121,7 +126,7 @@ export default function CreateVault() {
   ]
   const mgmtChecks = [
     { ok: mode !== 0 || picked.length === 1, text: 'Autonomous: exactly one curator' },
-    { ok: mode !== 0 || !seatOn || (taxPct > 0 && taxPct <= 10), text: 'Autonomous seat tax: above 0% and at most 10% per day' },
+    { ok: mode !== 0 || !seatOn || (seatBps > 0 && seatBps <= 1000), text: 'Autonomous seat tax: above 0% and at most 10% per day' },
     { ok: mode !== 1 || picked.length >= 1, text: 'Approval: at least one curator' },
     { ok: mode !== 1 || !picked.some((a) => sameAddr(a, account)), text: 'Approval: you approve every move, so you can’t also be one of the curators' },
     { ok: mode !== 2 || picked.length >= 2, text: 'Collaborative: at least two curators' },
@@ -143,6 +148,15 @@ export default function CreateVault() {
   const poolOk = !!key && !!slot0 && vaultsInPool < 8 && (poolExists || !!ref)
   const stepOk = [poolOk, ruleChecks.every((c) => c.ok), mgmtChecks.every((c) => c.ok), bondChecks.every((c) => c.ok), true]
   const allOk = stepOk.every(Boolean)
+  const failing = [[], ruleChecks, mgmtChecks, bondChecks, []][step].filter((c) => !c.ok).length
+  // Step 0 says nothing when the card above already does: a failed read of the pools, or no pools at all.
+  const continueBlock = step === 0
+    ? !key ? (vaults || vaultsLoad.error ? undefined : 'Loading pools…')
+      : !slot0 ? (slot0Load.error ? 'Couldn’t check the pool.' : 'Checking the pool…')
+      : vaultsInPool >= 8 ? 'This pool already has 8 vaults.'
+      : refRead?.poolId !== pair?.refPool ? (refLoad.error ? 'Couldn’t read the existing pool’s price.' : 'Checking the pool…')
+      : 'No existing pool for this pair to take a starting price from.'
+    : `Fix ${failing} rule${failing === 1 ? '' : 's'} above to continue.`
 
   const [sym0, sym1] = pair?.symbols ?? ['', '']
   const name = `Pact ${MODE_NAME[mode]} ${market?.base ?? sym0}/${market?.quote ?? sym1}`
@@ -201,14 +215,18 @@ export default function CreateVault() {
       />
 
       <ol className="stepper" aria-label="Steps">
-        {STEPS.map((s, i) => (
-          <li key={s} className={i === step ? 'current' : i < step ? 'done' : undefined}>
-            <button type="button" onClick={() => i <= step || stepOk.slice(0, i).every(Boolean) ? setStep(i) : undefined}>
-              <span className="stepper-num">{i < step ? '✓' : i + 1}</span>
-              {s}
-            </button>
-          </li>
-        ))}
+        {STEPS.map((s, i) => {
+          const reachable = i <= step || stepOk.slice(0, i).every(Boolean)
+          return (
+            <li key={s} className={i === step ? 'current' : i < step ? 'done' : undefined}>
+              <button type="button" aria-current={i === step ? 'step' : undefined} aria-disabled={!reachable || undefined} title={reachable ? undefined : 'Finish the earlier steps first'} onClick={() => reachable ? setStep(i) : undefined}>
+                <span className="stepper-num" aria-hidden="true">{i < step ? '✓' : i + 1}</span>
+                {s}
+                {i < step && <span className="sr-only">, done</span>}
+              </button>
+            </li>
+          )
+        })}
       </ol>
 
       <div className="layout create-layout">
@@ -216,13 +234,15 @@ export default function CreateVault() {
           {step === 0 && (
             <Card title="Choose a pool">
               <p className="card-lede">Pact vaults provide liquidity to Uniswap v4 pools that use the Pact hook. Several vaults (up to 8) can share a pool, each with its own position.</p>
-              {pairs.length === 0 ? (
+              {!vaults ? (
+                vaultsLoad.error ? <ReadError what="pools" load={vaultsLoad} /> : <Loading what="pools" className="sk-line" />
+              ) : pairs.length === 0 ? (
                 <p className="fine">No Pact pools exist yet on this network.</p>
               ) : (
                 <div className="stack">
                   <div className="option-grid">
                     {pairs.map((p, i) => (
-                      <button key={i} type="button" className={`option ${i === pairIdx ? 'selected' : ''}`} onClick={() => setPairIdx(i)}>
+                      <button key={i} type="button" className={`option ${i === pairIdx ? 'selected' : ''}`} aria-pressed={i === pairIdx} onClick={() => setPairIdx(i)}>
                         <PairIcon a={p.market.base} b={p.market.quote} size={26} />
                         <strong>{p.market.base} / {p.market.quote}</strong>
                       </button>
@@ -231,17 +251,19 @@ export default function CreateVault() {
                   <h3 className="mini-h">Fee tier</h3>
                   <div className="option-grid">
                     {FEE_TIERS.map((t) => (
-                      <button key={t.fee} type="button" className={`option ${t.fee === fee ? 'selected' : ''}`} onClick={() => setFee(t.fee)}>
+                      <button key={t.fee} type="button" className={`option ${t.fee === fee ? 'selected' : ''}`} aria-pressed={t.fee === fee} onClick={() => setFee(t.fee)}>
                         <strong>{(t.fee / 10000).toFixed(2)}%</strong>
                         <span className="subtle">Tick spacing {t.spacing}</span>
                       </button>
                     ))}
                   </div>
                   <dl className="kv-list">
-                    <div className="kv"><dt>Pool</dt><dd>{poolExists ? 'Exists' : <Badge tone="neutral">Will be created at the same price as the existing pool</Badge>}</dd></div>
+                    <div className="kv"><dt>Pool</dt><dd>{!slot0 ? <span className="subtle">{slot0Load.error ? 'Couldn’t check' : 'Checking…'}</span> : poolExists ? 'Exists' : <Badge tone="neutral">Will be created at the same price as the existing pool</Badge>}</dd></div>
                     {market && (poolExists || ref) && <div className="kv"><dt>{poolExists ? 'Current price' : 'Starting price'}</dt><dd>{fmtPrice(market.price(tick))} {market.quote} per {market.base}</dd></div>}
                     <div className="kv"><dt>Vaults in this pool</dt><dd>{vaultsInPool} of 8</dd></div>
                   </dl>
+                  <ReadError what="the pool" load={slot0Load} />
+                  {slot0 && !poolExists && <ReadError what="the existing pool’s price" load={refLoad} />}
                 </div>
               )}
             </Card>
@@ -252,7 +274,7 @@ export default function CreateVault() {
               <p className="card-lede">These are hard limits. Every rebalance is checked against them when it executes, whoever approved it. They can never be changed.</p>
               <div className="option-grid three">
                 {(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).map((p) => (
-                  <button key={p} type="button" className={`option tall ${preset === p ? 'selected' : ''}`} onClick={() => applyPreset(p)}>
+                  <button key={p} type="button" className={`option tall ${preset === p ? 'selected' : ''}`} aria-pressed={preset === p} onClick={() => applyPreset(p)}>
                     <strong>{PRESETS[p].label}</strong>
                     <span className="subtle">{PRESETS[p].desc}</span>
                   </button>
@@ -275,7 +297,7 @@ export default function CreateVault() {
               <Card title="How much authority do curators get?">
                 <div className="mode-cards">
                   {([0, 1, 2] as Mode[]).map((m) => (
-                    <button key={m} type="button" className={`mode-card ${mode === m ? 'selected' : ''}`} onClick={() => { setMode(m); if (m === 0) setPicked((l) => l.slice(0, 1)) }}>
+                    <button key={m} type="button" className={`mode-card ${mode === m ? 'selected' : ''}`} aria-pressed={mode === m} onClick={() => { setMode(m); if (m === 0) setPicked((l) => l.slice(0, 1)) }}>
                       <span className={`mode-dot mode-${m}`} aria-hidden="true" />
                       <strong>{MODE_NAME[m]}</strong>
                       <span className="mode-card-sub">{MODE_COPY[m].sub}</span>
@@ -287,7 +309,7 @@ export default function CreateVault() {
               <Card title={mode === 0 ? 'Choose a curator' : 'Choose curators'} action={<Link to="/curators" className="text-btn">Compare curators</Link>}>
                 <p className="card-lede">{mode === 0 ? 'One curator manages the position on their own, within your rules.' : mode === 1 ? 'Curators propose moves. You approve or reject each one.' : 'Curators propose and approve each other’s moves. Nobody can approve their own.'}</p>
                 {!curators ? (
-                  <div className="sk sk-line" />
+                  curatorsLoad.error ? <ReadError what="curators" load={curatorsLoad} /> : <Loading what="curators" className="sk-line" />
                 ) : (
                   <ul className="pick-list">
                     {curators.map((c) => {
@@ -301,8 +323,8 @@ export default function CreateVault() {
                               <span className="subtle mono">{shortAddr(c.address)}</span>
                             </span>
                             <span className="pick-stats">
-                              <span>{c.stats.rebalances} rebalances</span>
-                              <span>{c.stats.activeVaults} vaults</span>
+                              <span>{c.stats.rebalances} rebalance{c.stats.rebalances === 1 ? '' : 's'}</span>
+                              <span>{c.stats.activeVaults} vault{c.stats.activeVaults === 1 ? '' : 's'}</span>
                               {c.stats.slashes ? <Badge tone="negative">Slashed {c.stats.slashes}×</Badge> : <span className="subtle">Never slashed</span>}
                             </span>
                             <span className={`pick-box ${on ? 'on' : ''}`} aria-hidden="true">{on ? '✓' : ''}</span>
@@ -332,7 +354,7 @@ export default function CreateVault() {
                     <NumField label="Approvals needed" suffix={`of ${Math.max(picked.length - 1, 0)} others`} value={threshold} onChange={setThreshold} hint="From curators other than the proposer" />
                   )}
                   {mode !== 0 && <NumField label="Proposals expire after" suffix="hours" value={ttlH} step={0.5} onChange={setTtlH} hint="Stale proposals can’t be executed" />}
-                  <NumField label="Curator changes take effect after" suffix="hours" value={delayH} step={1} onChange={setDelayH} hint="Your notice period for adding or removing curators. LPs can leave meanwhile." />
+                  {!(mode === 0 && seatOn) && <NumField label="Curator changes take effect after" suffix="hours" value={delayH} step={1} onChange={setDelayH} hint="Your notice period for adding or removing curators. LPs can leave meanwhile." />}
                 </div>
                 <ul className="checks">{mgmtChecks.map((c) => <Check key={c.text} ok={c.ok}>{c.text}</Check>)}</ul>
               </Card>
@@ -380,7 +402,7 @@ export default function CreateVault() {
                 <Review title="Management">
                   <span>{MODE_NAME[mode]}{seatBps ? `, open seat with ${taxPct}% daily tax to LPs` : ''}{mode === 2 ? `, ${threshold} approval${threshold === 1 ? '' : 's'} from other curators` : mode === 1 ? ', you approve every move' : ''}</span>
                   <span className="avatar-stack">{picked.map((a) => <span key={a}><Avatar address={a} size={20} /></span>)} {picked.map((a) => curators?.find((c) => sameAddr(c.address, a))?.name ?? shortAddr(a)).join(', ')}</span>
-                  <span className="subtle">Curator changes after {fmtDuration(delayH * 3600)}{mode !== 0 ? ` · proposals last ${fmtDuration(ttlH * 3600)}` : ''}</span>
+                  <span className="subtle">{mode === 0 && seatOn ? 'Curators change through the seat market' : `Curator changes after ${fmtDuration(delayH * 3600)}`}{mode !== 0 ? ` · proposals last ${fmtDuration(ttlH * 3600)}` : ''}</span>
                 </Review>
                 <Review title="Bonds">
                   <span>Min {minBond} {bond0 ? sym0 : sym1} per curator · slash {slashPct}% · bounty {bountyPct}%</span>
@@ -400,11 +422,14 @@ export default function CreateVault() {
           <div className="wizard-nav">
             <button className="btn btn-secondary" disabled={step === 0} onClick={() => setStep((s) => s - 1)}>Back</button>
             {step < STEPS.length - 1 ? (
-              <button className="btn btn-primary" disabled={!stepOk[step]} onClick={() => setStep((s) => s + 1)}>Continue</button>
+              <>
+                {!stepOk[step] && continueBlock && <span className="fine" style={{ alignSelf: 'center' }}>{continueBlock}</span>}
+                <button className="btn btn-primary" disabled={!stepOk[step]} onClick={() => setStep((s) => s + 1)}>Continue</button>
+              </>
             ) : !account ? (
               <button className="btn btn-primary" onClick={connect}>Connect wallet</button>
             ) : (
-              <button className="btn btn-primary" disabled={!allOk || busy} onClick={create}>{busy ? `${txStep}…` : 'Create vault'}</button>
+              <button className="btn btn-primary" disabled={!allOk || busy} onClick={() => { setCreating(true); create().finally(() => setCreating(false)) }}>{busy && creating ? `${txStep}…` : 'Create vault'}</button>
             )}
           </div>
         </div>

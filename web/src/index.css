@@ -114,9 +114,11 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 p { margin: 0; }
 .mono { font-family: var(--mono); font-size: 0.9em; letter-spacing: -0.01em; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .num, .figure-value, .kv dd, .withdraw-pct { font-variant-numeric: tabular-nums; }
 .subtle { color: var(--text-2); }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+main:focus { outline: none; }
 
 .container { max-width: 1160px; margin: 0 auto; padding: 0 20px; }
 
@@ -1406,3 +1408,4 @@ a { color: var(--text); }
 .theme-toggle-hero { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.14); color: rgba(238, 240, 255, 0.75); box-shadow: none; }
 .theme-toggle-hero:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 @media (max-width: 560px) { .hero2-nav .theme-toggle-hero { margin-left: auto; } .hero2-nav .theme-toggle-hero + .btn { margin-left: 0; } }
+.tab-panel { display: flex; flex-direction: column; gap: 16px; min-width: 0; }

@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { bondAmount, bondSymbol, listCurators, listVaults, type CuratorProfile, type VaultSummary } from './lib/data'
+import type { ReactNode } from 'react'
+import { bondAmount, bondSymbol, listCurators, listVaults, type VaultSummary } from './lib/data'
+import { useLoad } from './lib/app'
 import { DEPLOYMENT, GITHUB, NETWORK_NAME, IS_LOCAL } from './lib/config'
 import { Link } from './lib/router'
 import { AddrLink } from './components/Shell'
@@ -8,15 +9,13 @@ import { UptimeRing, fmtPct } from './components/Perf'
 import { fmtNum } from './format'
 
 export default function Landing() {
-  const [vaults, setVaults] = useState<VaultSummary[]>()
-  const [failed, setFailed] = useState(false)
-  const [curators, setCurators] = useState<CuratorProfile[]>()
-  useEffect(() => {
-    if (!DEPLOYMENT) return
-    // A failed read leaves the figures at "—" and the board says so, rather than showing an empty protocol.
-    listVaults().then(setVaults).catch(() => setFailed(true))
-    listCurators().then(setCurators).catch(() => {})
-  }, [])
+  // A failed first read leaves the figures at "—" and the board says so, rather than showing an empty protocol.
+  // Without a deployment the reads return nothing, and the figures stay at "—" too.
+  const vaultsLoad = useLoad('vaults', listVaults, 15_000)
+  const vaults = DEPLOYMENT ? vaultsLoad.data : undefined
+  const failed = !!vaultsLoad.error && !vaults
+  const curatorsLoad = useLoad('curators', listCurators, 30_000)
+  const curators = DEPLOYMENT ? curatorsLoad.data : undefined
 
   const quotes = new Set((vaults ?? []).map((v) => v.market.quote))
   const tvl = (vaults ?? []).reduce((s, v) => s + v.tvl, 0)

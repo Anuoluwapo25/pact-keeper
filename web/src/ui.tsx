@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { fmtNum, fmtPrice, shortAddr, tokenColor } from './format'
 import type { Market } from './lib/market'
 import { useTheme, type ThemePref } from './lib/theme'
@@ -49,9 +49,9 @@ export function Badge({ tone = 'neutral', children }: { tone?: Tone; children: R
   )
 }
 
-export function Card({ title, action, children, className = '' }: { title?: string; action?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({ title, action, children, className = '', id }: { title?: string; action?: ReactNode; children: ReactNode; className?: string; id?: string }) {
   return (
-    <section className={`card ${className}`}>
+    <section className={`card ${className}`} id={id}>
       {(title || action) && (
         <header className="card-head">
           {title && <h2>{title}</h2>}
@@ -80,7 +80,7 @@ export function CopyAddress({ address, href }: { address: string; href: string }
       <button
         type="button"
         className="icon-btn"
-        aria-label="Copy address"
+        aria-label={copied ? 'Address copied' : 'Copy address'}
         onClick={() => {
           navigator.clipboard?.writeText(address).then(() => {
             setCopied(true)
@@ -94,25 +94,62 @@ export function CopyAddress({ address, href }: { address: string; href: string }
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
         )}
       </button>
+      <span className="sr-only" role="status">{copied ? 'Address copied' : ''}</span>
     </span>
   )
 }
 
-export function Tabs<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+/** Tabs in the WAI-ARIA pattern: only the selected tab is in the tab order, and the arrow keys, Home and End select
+ *  and focus another. Tab `x` controls the `TabPanel` with the same `id` and value `x`. */
+export function Tabs<T extends string>({ id, label, value, options, onChange, page }: {
+  id: string
+  label: string
+  value: T
+  /** `countLabel` says what `count` counts, for screen readers: "2 pending". */
+  options: { value: T; label: string; count?: number; countLabel?: string }[]
+  onChange: (v: T) => void
+  /** The large page-level style. */
+  page?: boolean
+}) {
+  const item = page ? 'ptab' : 'tab'
+  const onKeyDown = (e: KeyboardEvent) => {
+    const i = options.findIndex((o) => o.value === value)
+    const n = options.length
+    const j = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key]
+    if (j === undefined) return
+    e.preventDefault()
+    onChange(options[j].value)
+    document.getElementById(`${id}-tab-${options[j].value}`)?.focus()
+  }
   return (
-    <div className="tabs" role="tablist">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="tab"
-          aria-selected={value === o.value}
-          className={value === o.value ? 'tab active' : 'tab'}
-          onClick={() => onChange(o.value)}
-        >
-          {o.label}
-        </button>
-      ))}
+    <div className={page ? 'ptabs' : 'tabs'} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+      {options.map((o) => {
+        const on = value === o.value
+        return (
+          <button
+            key={o.value}
+            id={`${id}-tab-${o.value}`}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            aria-controls={on ? `${id}-panel-${o.value}` : undefined}
+            tabIndex={on ? 0 : -1}
+            className={on ? `${item} active` : item}
+            onClick={() => onChange(o.value)}
+          >
+            {o.label}
+            {o.count ? <><span className="ptab-count" aria-hidden="true">{o.count}</span><span className="sr-only">, {o.count} {o.countLabel}</span></> : null}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function TabPanel({ id, value, className, children }: { id: string; value: string; className?: string; children: ReactNode }) {
+  return (
+    <div id={`${id}-panel-${value}`} role="tabpanel" aria-labelledby={`${id}-tab-${value}`} tabIndex={0} className={className}>
+      {children}
     </div>
   )
 }
@@ -166,9 +203,9 @@ export function TokenInput({
   )
 }
 
-export function Progress({ value, tone = 'neutral' }: { value: number; tone?: Tone }) {
+export function Progress({ value, tone = 'neutral', label }: { value: number; tone?: Tone; label: string }) {
   return (
-    <div className={`progress progress-${tone}`} role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
+    <div className={`progress progress-${tone}`} role="progressbar" aria-label={label} aria-valuenow={Math.min(100, Math.round(value * 100))} aria-valuemin={0} aria-valuemax={100}>
       <div style={{ width: `${Math.min(100, Math.max(0, value * 100))}%` }} />
     </div>
   )
@@ -243,6 +280,41 @@ export function Empty({ title, children, action }: { title: string; children?: R
       <strong>{title}</strong>
       {children && <p>{children}</p>}
       {action}
+    </div>
+  )
+}
+
+/** A failed read from useLoad. Before any data arrived: the error and a retry. With data on screen: one quiet line, so
+ *  a failed refresh never hides what is there. */
+export function ReadError({ what, load }: { what: string; load: { data?: unknown; error?: string; readAt?: number; reload: () => void } }) {
+  if (!load.error) return null
+  // The button goes away with the error, so keep keyboard focus on the page rather than let it drop to the body.
+  const retry = (e: MouseEvent<HTMLButtonElement>) => {
+    const main = e.currentTarget.closest('main')
+    load.reload()
+    main?.focus({ preventScroll: true })
+  }
+  if (load.data === undefined) {
+    return (
+      <div className="notice notice-error" role="alert">
+        <span>Couldn’t load {what}. {load.error}</span>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={retry}>Try again</button>
+      </div>
+    )
+  }
+  return (
+    <p className="fine" title={load.error}>
+      Couldn’t refresh {what}. Showing what was read at {new Date(load.readAt ?? 0).toLocaleTimeString()}.{' '}
+      <button type="button" className="text-btn" onClick={retry}>Try again</button>
+    </p>
+  )
+}
+
+/** A loading placeholder that screen readers read as "Loading {what}…". */
+export function Loading({ what, className }: { what: string; className: string }) {
+  return (
+    <div className={`sk ${className}`} role="status">
+      <span className="sr-only">Loading {what}…</span>
     </div>
   )
 }

@@ -4,7 +4,7 @@ import { bondAmount, bondSymbol, listCurators, listVaults, readActivity, readCur
 import { useLoad, useNow } from '../lib/app'
 import { Link, navigate } from '../lib/router'
 import { AddrLink, PageHead } from '../components/Shell'
-import { Avatar, Badge, Card, Empty, PairIcon, Stat, Tag } from '../ui'
+import { Avatar, Badge, Card, Empty, Loading, PairIcon, ReadError, Stat, Tag } from '../ui'
 import { fmtDuration, fmtNum, shortAddr } from '../format'
 import { sameAddr } from '../lib/chain'
 
@@ -13,8 +13,9 @@ type Row = CuratorProfile & { seats: { vault: VaultSummary; seat: VaultSummary['
 type SortKey = 'activity' | 'rebalances' | 'bond' | 'slashes'
 
 export default function Curators() {
-  const { data: curators, error } = useLoad(listCurators, [], 20_000)
-  const { data: vaults } = useLoad(listVaults, [], 20_000)
+  const load = useLoad('curators', listCurators, 20_000)
+  const curators = load.data
+  const { data: vaults } = useLoad('vaults', listVaults, 20_000)
   const [sort, setSort] = useState<SortKey>('activity')
   const [q, setQ] = useState('')
 
@@ -45,7 +46,7 @@ export default function Curators() {
         <Tag kind="self" /> <span className="subtle">Written by the curator. Not verified.</span>
       </div>
 
-      {error && <div className="notice notice-error">Couldn’t load curators. {error}</div>}
+      <ReadError what="curators" load={load} />
 
       <div className="toolbar">
         <input className="search" placeholder="Search by name or address" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search curators" />
@@ -61,9 +62,15 @@ export default function Curators() {
       </div>
 
       {!curators ? (
-        <div className="card"><div className="sk sk-chart" /></div>
+        !load.error && <div className="card"><Loading what="curators" className="sk-chart" /></div>
       ) : shown.length === 0 ? (
-        <Empty title="No curators yet" action={<Link className="btn btn-secondary btn-sm" to="/curator">Register as a curator</Link>} />
+        q ? (
+          <Empty title="No matching curators" action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => setQ('')}>Clear search</button>}>
+            No curator’s name or address matches “{q}”.
+          </Empty>
+        ) : (
+          <Empty title="No curators yet" action={<Link className="btn btn-secondary btn-sm" to="/curator">Register as a curator</Link>} />
+        )
       ) : (
         <div className="curator-grid">
           {shown.map((c) => (
@@ -105,18 +112,19 @@ function totalBond(r: { seats: Row['seats'] }) {
 
 export function CuratorProfilePage({ address }: { address: string }) {
   const valid = isAddress(address)
-  const { data: loaded, error } = useLoad(async () => ({ p: valid ? await readCuratorProfile(address as Address) : undefined }), [address], 20_000)
+  const load = useLoad(`profile:${address}`, async () => ({ p: valid ? await readCuratorProfile(address as Address) : undefined }), 20_000)
+  const loaded = load.data
   const profile = loaded?.p
-  const { data: vaults } = useLoad(listVaults, [], 20_000)
+  const { data: vaults } = useLoad('vaults', listVaults, 20_000)
   const now = useNow()
 
   const seats = useMemo(() => (vaults ?? []).flatMap((v) => v.curators.filter((c) => sameAddr(c.address, address)).map((seat) => ({ vault: v, seat }))), [vaults, address])
   const managers = useMemo(() => seats.map((s) => ({ vault: s.vault.address, manager: s.vault.manager })), [seats])
-  const { data: activity, error: actError } = useLoad(() => readActivity(managers, address as Address), [managers.map((m) => m.manager).join()], 30_000)
+  const activityLoad = useLoad(`activity:${address}:${managers.map((m) => m.manager).join()}`, () => readActivity(managers, address as Address), 30_000)
+  const activity = activityLoad.data
 
   if (!valid) return <Empty title="That isn’t an address" />
-  if (error) return <div className="notice notice-error">{error}</div>
-  if (!loaded) return <div className="card"><div className="sk sk-chart" /></div>
+  if (!loaded) return load.error ? <ReadError what="this curator" load={load} /> : <div className="card"><Loading what="this curator" className="sk-chart" /></div>
   if (!profile) return <Empty title="Not a registered curator" action={<Link className="btn btn-secondary btn-sm" to="/curators">All curators</Link>}>No profile exists for {shortAddr(address)}.</Empty>
 
   const active = seats.filter((s) => s.seat.active)
@@ -127,6 +135,7 @@ export function CuratorProfilePage({ address }: { address: string }) {
 
   return (
     <>
+      <ReadError what="this curator" load={load} />
       <PageHead
         crumbs={[{ to: '/curators', label: 'Curators' }, { label: profile.name }]}
         title={
@@ -174,7 +183,7 @@ export function CuratorProfilePage({ address }: { address: string }) {
                 <tbody>
                   {seats.map(({ vault, seat }) => (
                     <tr key={vault.address} className="clickable" onClick={() => navigate(`/vaults/${vault.address}`)}>
-                      <td><span className="vault-cell"><PairIcon a={vault.market.base} b={vault.market.quote} size={22} /><span><strong>{vault.name}</strong></span></span></td>
+                      <td><Link to={`/vaults/${vault.address}`} className="vault-cell" onClick={(e) => e.stopPropagation()}><PairIcon a={vault.market.base} b={vault.market.quote} size={22} /><span><strong>{vault.name}</strong></span></Link></td>
                       <td>{MODE_NAME[vault.config.mode]}</td>
                       <td>
                         {!seat.active ? <Badge tone="neutral">Left</Badge> : seat.suspended ? <Badge tone="negative">Suspended</Badge> : seat.slashable ? <Badge tone="negative">Slashable</Badge> : vault.inRange ? <Badge tone="positive">In range</Badge> : <Badge tone="warning">Out of range</Badge>}
@@ -187,25 +196,31 @@ export function CuratorProfilePage({ address }: { address: string }) {
             )}
           </Card>
           <Card title="Activity" action={<Tag kind="onchain">From events</Tag>}>
-            {actError ? (
-              <p className="fine">History isn’t available from this RPC right now.</p>
-            ) : !activity ? (
-              <div className="sk sk-line" />
+            {!activity ? (
+              activityLoad.error ? (
+                <p className="fine">History isn’t available from this RPC right now. <button type="button" className="text-btn" onClick={activityLoad.reload}>Try again</button></p>
+              ) : (
+                <Loading what="activity" className="sk-line" />
+              )
             ) : activity.length === 0 ? (
               <p className="fine">No management actions yet.</p>
             ) : (
               <ul className="activity">
-                {activity.slice(0, 20).map((a) => (
-                  <li key={`${a.tx}-${a.kind}-${a.detail}`}>
-                    <span className={`status-dot ${a.kind === 'slashed' ? 'error' : 'ok'}`} aria-hidden="true" />
-                    <span className="activity-label">{ACT[a.kind]}</span>
-                    <span className="activity-detail">
-                      <Link to={`/vaults/${a.vault}`}>{vaults?.find((v) => sameAddr(v.address, a.vault))?.name ?? shortAddr(a.vault)}</Link>
-                      {a.kind === 'proposed' || a.kind === 'rebalanced' || a.kind === 'approved' ? ` · ${a.detail}` : ''}
-                    </span>
-                    <span className="mono subtle">#{String(a.block)}</span>
-                  </li>
-                ))}
+                {activity.slice(0, 20).map((a) => {
+                  const id = /^#(\d+)/.exec(a.detail ?? '')?.[1]
+                  const hash = id && (a.kind === 'proposed' || a.kind === 'approved' || a.kind === 'cancelled') ? `#proposal-${id}` : a.kind === 'seatBought' || a.kind === 'seatPriced' || a.kind === 'taxPaid' ? '#curators' : ''
+                  return (
+                    <li key={`${a.tx}-${a.kind}-${a.detail}`}>
+                      <span className={`status-dot ${a.kind === 'slashed' ? 'error' : 'ok'}`} aria-hidden="true" />
+                      <span className="activity-label">{ACT[a.kind]}</span>
+                      <span className="activity-detail">
+                        <Link to={`/vaults/${a.vault}${hash}`}>{vaults?.find((v) => sameAddr(v.address, a.vault))?.name ?? shortAddr(a.vault)}</Link>
+                        {a.kind === 'proposed' || a.kind === 'rebalanced' || a.kind === 'approved' ? ` · ${a.detail}` : ''}
+                      </span>
+                      <span className="mono subtle">#{String(a.block)}</span>
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </Card>

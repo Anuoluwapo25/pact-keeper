@@ -110,7 +110,7 @@ export function SeatCard({ v }: { v: VaultDetail }) {
   const free = seat.buyPrice === 0n
   const ratePct = v.config.seatTaxBpsPerDay / 100
 
-  const { data: me } = useLoad(async () => ({ p: account ? await readCuratorProfile(account) : undefined }), [account], 0)
+  const { data: me } = useLoad(`profile:${account}`, async () => ({ p: account ? await readCuratorProfile(account) : undefined }), 0)
   const [newPrice, setNewPrice] = useState('')
   const [bond, setBond] = useState('')
   const [reprice, setReprice] = useState('')

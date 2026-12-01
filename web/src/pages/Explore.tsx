@@ -5,8 +5,9 @@ import { UptimeCell, fmtPct } from '../components/Perf'
 import { useLoad } from '../lib/app'
 import { Link, navigate } from '../lib/router'
 import { PageHead } from '../components/Shell'
-import { Avatar, Badge, Empty, PairIcon, Stat } from '../ui'
+import { Avatar, Badge, Empty, Loading, PairIcon, ReadError, Stat } from '../ui'
 import { fmtNum, fmtPrice } from '../format'
+import { approvalsText, vaultStatus } from '../status'
 
 const FILTERS: { value: 'all' | Mode; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -16,7 +17,8 @@ const FILTERS: { value: 'all' | Mode; label: string }[] = [
 ]
 
 export default function Explore() {
-  const { data: vaults, error } = useLoad(listVaults, [], 15_000)
+  const load = useLoad('vaults', listVaults, 15_000)
+  const vaults = load.data
   const [filter, setFilter] = useState<'all' | Mode>('all')
   const [query, setQuery] = useState('')
 
@@ -61,7 +63,7 @@ export default function Explore() {
         <Stat label="Curator bonds at stake" value={vaults ? (bondSyms.size === 1 ? `${fmtNum(bonded)} ${[...bondSyms][0]}` : '—') : '—'} sub="Slashable for negligence" />
       </section>
 
-      {error && <div className="notice notice-error">Couldn’t load vaults. {error}</div>}
+      <ReadError what="vaults" load={load} />
 
       <div className="toolbar">
         <div className="chips" role="group" aria-label="Filter by management mode">
@@ -82,12 +84,18 @@ export default function Explore() {
         />
       </div>
 
-      {!vaults ? (error ? null :
-        <div className="card"><div className="sk sk-chart" /></div>
+      {!vaults ? (load.error ? null :
+        <div className="card"><Loading what="vaults" className="sk-chart" /></div>
       ) : shown.length === 0 ? (
-        <Empty title="No vaults here yet" action={<Link className="btn btn-secondary btn-sm" to="/create">Create the first one</Link>}>
-          {query ? 'No vaults match your search.' : filter === 'all' ? 'Anyone can create a vault with their own mandate and curators.' : `No ${MODE_NAME[filter as Mode]} vaults yet.`}
-        </Empty>
+        query.trim() ? (
+          <Empty title="No matching vaults" action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => setQuery('')}>Clear search</button>}>
+            No vault, pair or curator matches “{query.trim()}”{filter === 'all' ? '' : ` in ${MODE_NAME[filter]} vaults`}.
+          </Empty>
+        ) : (
+          <Empty title={vaults.length ? `No ${MODE_NAME[filter as Mode]} vaults yet` : 'No vaults here yet'} action={<Link className="btn btn-secondary btn-sm" to="/create">{vaults.length ? 'Create a vault' : 'Create the first one'}</Link>}>
+            Anyone can create a vault with their own mandate and curators.
+          </Empty>
+        )
       ) : (
         <div className="table-card card">
           <table className="table">
@@ -99,7 +107,7 @@ export default function Explore() {
                 <th>Uptime</th>
                 <th className="num-col">Fee APR</th>
                 <th className="num-col">Value</th>
-                <th>Position</th>
+                <th>Status</th>
                 <th aria-hidden="true" />
               </tr>
             </thead>
@@ -116,16 +124,13 @@ export default function Explore() {
                     </Link>
                   </td>
                   <td>
-                    <ModeLabel mode={v.config.mode} threshold={v.config.threshold} curators={v.curators.filter((c) => c.active).length} seat={!!v.seat} />
+                    <ModeLabel v={v} />
                   </td>
                   <td><CuratorStack v={v} /></td>
                   <td><UptimeCell v={v} /></td>
                   <td className="num-col num">{fmtPct(v.perf.feeApr)}</td>
                   <td className="num-col num"><strong>{fmtNum(v.tvl)}</strong> <span className="subtle">{v.market.quote}</span></td>
-                  <td>
-                    <Badge tone={v.inRange ? 'positive' : 'warning'}>{v.inRange ? 'In range' : 'Out of range'}</Badge>
-                    {!v.depositsOpen && <span className="subtle deposits-closed">Deposits closed</span>}
-                  </td>
+                  <td><StatusBadge v={v} /></td>
                   <td className="num-col">
                     <span className="row-arrow" aria-hidden="true">
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -170,18 +175,26 @@ export default function Explore() {
   )
 }
 
-export function ModeLabel({ mode, threshold, curators, seat }: { mode: Mode; threshold: number; curators: number; seat?: boolean }) {
+export function ModeLabel({ v }: { v: VaultSummary }) {
+  const mode = v.config.mode
   return (
     <span className="mode-label">
       <span>
         <span className={`mode-pill mode-pill-${mode}`}>
           <span className={`mode-dot mode-${mode}`} aria-hidden="true" style={{ marginTop: 0, width: 7, height: 7, borderRadius: '50%' }} />
-          {MODE_NAME[mode]}{seat ? ' · open seat' : ''}{mode === 2 ? ` · ${threshold + 1}-of-${curators}` : ''}
+          {MODE_NAME[mode]}{v.seat ? ' · open seat' : ''}
         </span>
-        <span className="subtle" style={{ marginTop: 4 }}>{seat ? 'Anyone can buy the job' : mode === 2 ? `${curators} curators approve each other` : MODE_SHORT[mode]}</span>
+        <span className="subtle" style={{ marginTop: 4 }}>
+          {v.seat ? 'Seat for sale' : mode === 0 ? MODE_SHORT[0] : `Each move needs ${approvalsText(v)}`}
+        </span>
       </span>
     </span>
   )
+}
+
+export function StatusBadge({ v }: { v: VaultSummary }) {
+  const s = vaultStatus(v)
+  return <Badge tone={s.tone}>{s.label}</Badge>
 }
 
 function CuratorStack({ v }: { v: VaultSummary }) {
