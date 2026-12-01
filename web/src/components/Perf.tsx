@@ -10,25 +10,28 @@ import { fmtDuration, fmtNum, shortAddr } from '../format'
 
 export const fmtPct = (x: number, digits = 1) => (Number.isFinite(x) ? `${(x * 100).toFixed(digits)}%` : '—')
 
-/** Ring gauge for uptime (0..1). Green above 90%, amber above 60%, red below. */
+/** Ring gauge for uptime (0..1). Green above 90%, amber above 60%, red below. NaN (no record) shows the empty track. */
 export function UptimeRing({ value, size = 64, label = true }: { value: number; size?: number; label?: boolean }) {
   const r = (size - 8) / 2
   const c = 2 * Math.PI * r
+  const known = Number.isFinite(value)
   const tone = value >= 0.9 ? 'positive' : value >= 0.6 ? 'warning' : 'negative'
   return (
-    <span className={`ring ring-${tone}`} style={{ width: size, height: size }} role="img" aria-label={`Uptime ${fmtPct(value)}`}>
+    <span className={known ? `ring ring-${tone}` : 'ring'} style={{ width: size, height: size }} role="img" aria-label={known ? `Uptime ${fmtPct(value)}` : 'No uptime record'}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
         <circle cx={size / 2} cy={size / 2} r={r} className="ring-track" />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          className="ring-value"
-          strokeDasharray={`${c * Math.max(0, Math.min(1, value))} ${c}`}
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        />
+        {known && (
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            className="ring-value"
+            strokeDasharray={`${c * Math.max(0, Math.min(1, value))} ${c}`}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          />
+        )}
       </svg>
-      {label && <span className="ring-label" style={{ fontSize: Math.max(11, size * 0.22) }}>{Math.round(value * 100)}%</span>}
+      {label && <span className="ring-label" style={{ fontSize: Math.max(11, size * 0.22) }}>{known ? `${Math.round(value * 100)}%` : '—'}</span>}
     </span>
   )
 }
@@ -38,7 +41,7 @@ export function UptimeCell({ v }: { v: VaultSummary }) {
   return (
     <span className="uptime-cell">
       <UptimeRing value={v.perf.uptime} size={26} label={false} />
-      <span className="num">{fmtPct(v.perf.uptime)}</span>
+      <span className="num">{Number.isFinite(v.perf.uptime) ? fmtPct(v.perf.uptime) : 'No record'}</span>
     </span>
   )
 }
@@ -57,7 +60,7 @@ export function PerformanceCard({ v }: { v: VaultDetail }) {
         <dl className="perf-grid">
           <div>
             <dt>Time in range</dt>
-            <dd>{fmtDuration(p.inRangeSeconds)} <span className="subtle">of {fmtDuration(p.totalSeconds)}</span></dd>
+            <dd>{p.totalSeconds > 0 ? <>{fmtDuration(p.inRangeSeconds)} <span className="subtle">of {fmtDuration(p.totalSeconds)}</span></> : 'No record'}</dd>
           </div>
           <div>
             <dt>Fees earned</dt>
@@ -153,7 +156,7 @@ export function SeatCard({ v }: { v: VaultDetail }) {
       </dl>
 
       {free && seat.holder && (
-        <div className="notice notice-warning">The holder was slashed or ran out of bond, so the seat is free. A bonded curator can take it over now.</div>
+        <div className="notice notice-warning">The holder was slashed, ran out of bond or posted no bond within a day of joining, so the seat is free. A bonded curator can take it over now.</div>
       )}
 
       {account && isHolder && (
@@ -161,7 +164,7 @@ export function SeatCard({ v }: { v: VaultDetail }) {
           <h3 className="mini-h">Your seat</h3>
           <div className="inline-form">
             <div className="input-suffix grow">
-              <input inputMode="decimal" placeholder={`New price (now ${fmt(seat.price)})`} value={reprice} onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setReprice(e.target.value)} />
+              <input inputMode="decimal" aria-label="New seat price" placeholder={`New price (now ${fmt(seat.price)})`} value={reprice} onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setReprice(e.target.value)} />
               <span>{sym}</span>
             </div>
             <button className="btn btn-secondary btn-sm" disabled={busy || !reprice} onClick={() => send('Set seat price', { address: v.manager, abi: managerAbi, functionName: 'setSeatPrice', args: [v.market.parse(bondIdx, reprice)] }).then((ok) => ok && setReprice(''))}>

@@ -1,10 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { maxUint256, type Address, type Hash } from 'viem'
+import { maxUint256, UserRejectedRequestError, type Address, type Hash } from 'viem'
 import { CHAIN, CHAIN_ID, RPC_URL } from './config'
-import { explainError, publicClient, tokenAbi, walletClient } from './chain'
+import { errorAbi, explainError, publicClient, tokenAbi, walletClient } from './chain'
 
 export type TxEntry = { id: number; label: string; status: 'pending' | 'ok' | 'error'; hash?: Hash; detail?: string }
-export type Call = { address: Address; abi: readonly unknown[]; functionName: string; args?: readonly unknown[]; value?: bigint }
+export type Call = {
+  address: Address
+  abi: readonly unknown[]
+  functionName: string
+  args?: readonly unknown[]
+  value?: bigint
+  /** Builds the arguments actually sent from the result of simulating with `args`, e.g. a minimum from a quote. */
+  finalArgs?: (result: unknown) => readonly unknown[]
+}
 
 type AppState = {
   account?: Address
@@ -63,10 +71,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if ((await wc.getChainId()) === CHAIN_ID) return setChainOk(true)
     try {
       await wc.switchChain({ id: CHAIN_ID })
-    } catch {
+    } catch (e) {
+      // A refusal ends here. Any other failure usually means the wallet doesn't know the chain yet, so offer to add it.
+      if (e instanceof UserRejectedRequestError) throw e
       await wc.addChain({ chain: { ...CHAIN, rpcUrls: { default: { http: [RPC_URL] } } } })
     }
-    setChainOk(true)
+    setChainOk((await wc.getChainId()) === CHAIN_ID)
   }, [])
 
   const connect = useCallback(async () => {
@@ -86,8 +96,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const id = addTx({ label, status: 'pending' })
       try {
         await ensureChain()
+        const { finalArgs, ...c } = call
+        const sim = { ...c, abi: [...c.abi, ...errorAbi], account }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const { request } = await publicClient.simulateContract({ ...(call as any), account })
+        const first = await publicClient.simulateContract(sim as any)
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const { request } = finalArgs ? await publicClient.simulateContract({ ...sim, args: finalArgs(first.result) } as any) : first
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const hash = await walletClient().writeContract({ ...(request as any), account })
         patchTx(id, { hash })
@@ -119,7 +133,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 
-/** Loads data with `load`, reloading on `deps`, after every confirmed transaction, and every `pollMs`. */
+/** Loads data with `load`, reloading on `deps`, after every confirmed transaction, and every `pollMs` while the tab is
+ *  visible. A tab coming back into view reloads at once. */
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[], pollMs = 10_000) {
   const { version } = useApp()
   const [data, setData] = useState<T>()
@@ -137,8 +152,15 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[], pollMs = 10_
   }, [...deps, version, tick])
   useEffect(() => {
     if (!pollMs) return
-    const id = setInterval(() => setTick((t) => t + 1), pollMs)
-    return () => clearInterval(id)
+    const poll = () => {
+      if (!document.hidden) setTick((t) => t + 1)
+    }
+    const id = setInterval(poll, pollMs)
+    document.addEventListener('visibilitychange', poll)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', poll)
+    }
   }, [pollMs])
   return { data, error, reload: () => setTick((t) => t + 1) }
 }

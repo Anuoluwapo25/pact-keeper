@@ -7,6 +7,7 @@ import { DEPLOYMENT } from '../lib/config'
 import { sameAddr } from '../lib/chain'
 import { Link } from '../lib/router'
 import { PageHead } from '../components/Shell'
+import { fmtPct } from '../components/Perf'
 import { Avatar, Badge, Card, Empty, PairIcon, Stat, Tag } from '../ui'
 import { fmtDuration, fmtNum, shortAddr } from '../format'
 
@@ -52,7 +53,7 @@ function Hub({ account }: { account: Address }) {
     if (v.seat && sameAddr(v.seat.holder, account) && !me.suspended) {
       out.push({
         vault: v,
-        text: `You hold this seat at ${fmtNum(bondAmount(v, v.seat.price))} ${bondSymbol(v)}; tax ${fmtNum(bondAmount(v, v.seat.taxPerDay))} ${bondSymbol(v)}/day from your bond. Uptime ${Math.round(v.perf.uptime * 100)}%.`,
+        text: `You hold this seat at ${fmtNum(bondAmount(v, v.seat.price))} ${bondSymbol(v)}; tax ${fmtNum(bondAmount(v, v.seat.taxPerDay))} ${bondSymbol(v)}/day from your bond. Vault uptime ${fmtPct(v.perf.uptime, 0)}.`,
         tone: 'neutral',
       })
     }

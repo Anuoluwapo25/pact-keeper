@@ -28,7 +28,7 @@ export const CHAIN: Chain = CHAINS[CHAIN_ID] ?? sepolia
 export const DEPLOYMENT: Deployment | undefined = ALL[CHAIN_ID]
 export const IS_LOCAL = CHAIN_ID === foundry.id
 
-/** Read-only RPC. Override with VITE_RPC_URL (never commit a URL that contains a private key). */
+/** Read-only RPC. Override with VITE_RPC_URL. It is built into the public bundle, so it must not contain a secret key. */
 export const RPC_URL =
   import.meta.env.VITE_RPC_URL || (IS_LOCAL ? 'http://127.0.0.1:8545' : 'https://ethereum-sepolia-rpc.publicnode.com')
 

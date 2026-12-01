@@ -835,7 +835,7 @@ select:focus, textarea:focus, .search:focus { outline: none; border-color: var(-
   --border-strong: #d3d6e2;
   --text: #0e1020;
   --text-2: #4d5163;
-  --text-3: #8a8ea0;
+  --text-3: #6a6d7b;
   --ink: #0e1020;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
@@ -858,7 +858,7 @@ select:focus, textarea:focus, .search:focus { outline: none; border-color: var(-
     --border-strong: #32374c;
     --text: #f2f4fa;
     --text-2: #9fa5b8;
-    --text-3: #6c7287;
+    --text-3: #7e8395;
     --ink: #f2f4fa;
     --accent: #6366f1;
     --accent-hover: #7578f7;
@@ -1061,10 +1061,6 @@ a { color: var(--text); }
 .lp-pillar, .lp-role, .lp-mode { transition: border-color 150ms ease, box-shadow 150ms ease; }
 .lp-pillar:hover, .lp-role:hover, .lp-mode:hover { border-color: var(--border-strong); box-shadow: var(--shadow-lg); }
 .mode-switch .on { background: var(--accent); color: var(--accent-text); box-shadow: none; }
-.lp-mode { border-top: 3px solid var(--border); }
-.lp-mode-0 { border-top-color: #6366f1; }
-.lp-mode-1 { border-top-color: #10a37f; }
-.lp-mode-2 { border-top-color: #e08a1e; }
 .flow li:last-child::before { border-color: var(--accent); background: var(--accent); }
 .lp-guarantees { gap: 14px; background: none; border: none; border-radius: 0; overflow: visible; }
 .lp-guarantee { border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); gap: 10px; }
@@ -1263,11 +1259,7 @@ a { color: var(--text); }
   background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); font-size: 12.5px; font-weight: 500; color: rgba(238, 240, 255, 0.8);
 }
 .hero2 h1 { font-size: clamp(46px, 7vw, 84px); line-height: 0.98; color: #fff; }
-.hero2 h1 em, .cta2 h2 em {
-  font-style: normal;
-  background: linear-gradient(100deg, #a5b4fc, #c084fc 55%, #6ee7b7);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-}
+.hero2 h1 em, .cta2 h2 em { font-style: normal; color: #a5b4fc; }
 .hero2-sub { font-size: 19px; line-height: 1.5; color: rgba(238, 240, 255, 0.72); max-width: 30ch; }
 
 .hero2-board {

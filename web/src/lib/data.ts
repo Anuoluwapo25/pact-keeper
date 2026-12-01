@@ -41,12 +41,15 @@ export type SeatInfo = {
 export type Performance = {
   inRangeSeconds: number
   totalSeconds: number
-  uptime: number // 0..1
+  uptime: number // 0..1, NaN while the hook has no record of the vault (pruned, or registered this block)
   feesEarned: [bigint, bigint]
   feesValue: number // in the market's quote token
-  feeApr: number // feesValue / tvl, annualised over the vault's age
+  feeApr: number // feesValue / tvl, annualised over the vault's age; NaN until the vault is APR_MIN_AGE old
   ageSeconds: number
 }
+
+/** Fee APR is shown only once a vault is this old (seconds). Annualising a few hours of fees gives absurd numbers. */
+const APR_MIN_AGE = 86400
 
 export type CuratorSeat = {
   address: Address
@@ -265,10 +268,10 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
   const perf: Performance = {
     inRangeSeconds: Number(up[0]),
     totalSeconds: Number(up[1]),
-    uptime: up[1] > 0n ? Number(up[0]) / Number(up[1]) : 1,
+    uptime: up[1] > 0n ? Number(up[0]) / Number(up[1]) : NaN,
     feesEarned: [fees0, fees1],
     feesValue,
-    feeApr: tvl > 0 ? (feesValue / tvl) * ((365 * 86400) / ageSeconds) : 0,
+    feeApr: ageSeconds < APR_MIN_AGE ? NaN : tvl > 0 ? (feesValue / tvl) * ((365 * 86400) / ageSeconds) : 0,
     ageSeconds,
   }
   return {

@@ -53,11 +53,17 @@ export default function CreateVault() {
   const pair = pairs[pairIdx]
   const tier = FEE_TIERS.find((t) => t.fee === fee)!
   const key: PoolKey | undefined = pair && DEPLOYMENT ? { currency0: pair.c0, currency1: pair.c1, fee, tickSpacing: tier.spacing, hooks: DEPLOYMENT.hook } : undefined
-  const { data: slot0 } = useLoad(async () => (key ? readSlot0(poolIdOf(key)) : undefined), [key?.currency0, key?.fee], 15_000)
+  // useLoad keeps its last result while a new read is pending or has failed, so each read carries the pool it is
+  // for and only a read of the pool selected now counts.
+  const poolId = key ? poolIdOf(key) : undefined
+  const { data: slot0Read } = useLoad(async () => (poolId ? { poolId, ...(await readSlot0(poolId)) } : undefined), [poolId], 15_000)
+  const slot0 = slot0Read && slot0Read.poolId === poolId ? slot0Read : undefined
   const poolExists = !!slot0 && slot0.sqrtPriceX96 > 0n
   const vaultsInPool = (vaults ?? []).filter((v) => key && v.poolId === poolIdOf(key)).length
   // A new fee tier starts at the price of an existing pool for the same pair, so the vault isn't born mispriced.
-  const { data: ref } = useLoad(async () => (pair ? readSlot0(pair.refPool) : undefined), [pair?.refPool], 15_000)
+  // Without that price there is nothing safe to start from, so creating a pool waits for it.
+  const { data: refRead } = useLoad(async () => (pair ? { poolId: pair.refPool, ...(await readSlot0(pair.refPool)) } : undefined), [pair?.refPool], 15_000)
+  const ref = refRead && refRead.poolId === pair?.refPool && refRead.sqrtPriceX96 > 0n ? refRead : undefined
   const tick = poolExists ? slot0!.tick : ref?.tick ?? 0
   const market = pair?.market
   const quoteIdx: 0 | 1 = market?.invert ? 0 : 1
@@ -111,13 +117,15 @@ export default function CreateVault() {
     { ok: initUpper - initLower >= minW && initUpper - initLower <= maxW, text: `Starting range fits the width limits (${initUpper - initLower} ticks)` },
     { ok: devBps > 0 && devBps <= 10000, text: 'Price-move limit between 0.01% and 100%' },
     { ok: oorH > 0, text: 'Out-of-range limit is set' },
+    { ok: Math.round(intervalH * 3600) < Math.round(oorH * 3600), text: 'Wait between rebalances is shorter than the out-of-range limit' },
   ]
   const mgmtChecks = [
     { ok: mode !== 0 || picked.length === 1, text: 'Autonomous: exactly one curator' },
     { ok: mode !== 0 || !seatOn || (taxPct > 0 && taxPct <= 10), text: 'Autonomous seat tax: above 0% and at most 10% per day' },
     { ok: mode !== 1 || picked.length >= 1, text: 'Approval: at least one curator' },
+    { ok: mode !== 1 || !picked.some((a) => sameAddr(a, account)), text: 'Approval: you approve every move, so you can’t also be one of the curators' },
     { ok: mode !== 2 || picked.length >= 2, text: 'Collaborative: at least two curators' },
-    { ok: mode !== 2 || (threshold >= 1 && threshold <= picked.length - 1), text: 'Approvals needed: between 1 and the number of other curators' },
+    { ok: mode !== 2 || (threshold >= 1 && threshold <= picked.length - 1), text: 'Collaborative: approvals needed are between 1 and the number of other curators' },
     { ok: mode === 0 || (ttlH * 3600 >= 600 && ttlH <= 720), text: 'Proposals last between 10 minutes and 30 days' },
   ].filter((c) => (mode === 0 ? c.text.startsWith('Autonomous') : mode === 1 ? c.text.startsWith('Approval') || c.text.startsWith('Proposals') : !c.text.startsWith('Autonomous') && !c.text.startsWith('Approval')))
   const bondAmt = (() => {
@@ -132,7 +140,7 @@ export default function CreateVault() {
     { ok: slashPct > 0 && slashPct <= 100, text: 'Slash between 1% and 100% of the bond' },
     { ok: bountyPct >= 0 && bountyPct <= 100, text: 'Bounty between 0% and 100% of the slash' },
   ]
-  const poolOk = !!key && vaultsInPool < 8
+  const poolOk = !!key && !!slot0 && vaultsInPool < 8 && (poolExists || !!ref)
   const stepOk = [poolOk, ruleChecks.every((c) => c.ok), mgmtChecks.every((c) => c.ok), bondChecks.every((c) => c.ok), true]
   const allOk = stepOk.every(Boolean)
 
@@ -142,7 +150,8 @@ export default function CreateVault() {
   async function create() {
     if (!key || !account || !DEPLOYMENT) return
     if (!poolExists) {
-      const ok = await send('Create pool', { address: DEPLOYMENT.factory, abi: factoryAbi, functionName: 'initializePool', args: [key, ref?.sqrtPriceX96 || 79228162514264337593543950336n] })
+      if (!ref) return
+      const ok = await send('Create pool', { address: DEPLOYMENT.factory, abi: factoryAbi, functionName: 'initializePool', args: [key, ref.sqrtPriceX96] })
       if (!ok) return
     }
     const ok = await send('Create vault', {

@@ -16,15 +16,20 @@ const SORTS: { value: SortKey; label: string }[] = [
   { value: 'value', label: 'Value managed' },
 ]
 
-const metric = (v: VaultSummary, k: SortKey) =>
-  k === 'uptime' ? v.perf.uptime : k === 'apr' ? v.perf.feeApr : k === 'fees' ? v.perf.feesValue : v.tvl
+/** A vault with no value for the metric (no uptime record, too young for an APR) counts as -Infinity, so it ranks last. */
+const metric = (v: VaultSummary, k: SortKey) => {
+  const x = k === 'uptime' ? v.perf.uptime : k === 'apr' ? v.perf.feeApr : k === 'fees' ? v.perf.feesValue : v.tvl
+  return Number.isFinite(x) ? x : -Infinity
+}
+/** Higher first. */
+const cmp = (a: VaultSummary, b: VaultSummary, k: SortKey) => (metric(a, k) === metric(b, k) ? 0 : metric(a, k) > metric(b, k) ? -1 : 1)
 
 export default function League() {
   const { data: vaults, error } = useLoad(listVaults, [], 15_000)
   const [sort, setSort] = useState<SortKey>('uptime')
 
   const ranked = useMemo(
-    () => [...(vaults ?? [])].sort((a, b) => metric(b, sort) - metric(a, sort) || b.perf.feeApr - a.perf.feeApr),
+    () => [...(vaults ?? [])].sort((a, b) => cmp(a, b, sort) || cmp(a, b, 'apr')),
     [vaults, sort],
   )
   const seats = (vaults ?? []).filter((v) => v.seat)
@@ -46,9 +51,9 @@ export default function League() {
       ) : (
         <>
           <div className="toolbar">
-            <div className="chips" role="tablist" aria-label="Rank by">
+            <div className="chips" role="group" aria-label="Rank by">
               {SORTS.map((s) => (
-                <button key={s.value} type="button" className={sort === s.value ? 'chip active' : 'chip'} onClick={() => setSort(s.value)}>
+                <button key={s.value} type="button" aria-pressed={sort === s.value} className={sort === s.value ? 'chip active' : 'chip'} onClick={() => setSort(s.value)}>
                   {s.label}
                 </button>
               ))}
@@ -63,7 +68,7 @@ export default function League() {
                 <article key={v.address} className={`podium-card podium-${i + 1}`} onClick={() => navigate(`/vaults/${v.address}`)}>
                   <span className="podium-rank">#{i + 1}</span>
                   <UptimeRing value={v.perf.uptime} size={84} />
-                  <span className="subtle podium-ring-label">uptime</span>
+                  <span className="subtle podium-ring-label">vault uptime</span>
                   <Link to={`/vaults/${v.address}`} className="podium-name" onClick={(e) => e.stopPropagation()}>{v.name}</Link>
                   {c && (
                     <span className="podium-curator">
@@ -93,7 +98,7 @@ export default function League() {
                   <th>#</th>
                   <th>Vault</th>
                   <th>Curator</th>
-                  <th>Uptime</th>
+                  <th>Vault uptime</th>
                   <th className="num-col">Fee APR</th>
                   <th className="num-col">Fees earned</th>
                   <th className="num-col">Value</th>
@@ -161,7 +166,7 @@ export default function League() {
                       <div className="seat-tile-holder">
                         {s.holder && <Avatar address={s.holder} size={22} />}
                         <span>{holder?.name ?? (s.holder ? shortAddr(s.holder) : 'No holder')}</span>
-                        <span className="subtle">· uptime {fmtPct(v.perf.uptime)}</span>
+                        <span className="subtle">· vault uptime {fmtPct(v.perf.uptime)}</span>
                       </div>
                       <dl className="kv-list">
                         <div className="kv"><dt>Buy price</dt><dd>{s.buyPrice === 0n ? 'Free' : `${fmtNum(bondAmount(v, s.buyPrice))} ${bondSymbol(v)}`}</dd></div>

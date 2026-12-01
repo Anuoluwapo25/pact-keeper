@@ -64,9 +64,9 @@ export default function Explore() {
       {error && <div className="notice notice-error">Couldn’t load vaults. {error}</div>}
 
       <div className="toolbar">
-        <div className="chips" role="tablist" aria-label="Filter by management mode">
+        <div className="chips" role="group" aria-label="Filter by management mode">
           {FILTERS.map((f) => (
-            <button key={String(f.value)} type="button" className={filter === f.value ? 'chip active' : 'chip'} onClick={() => setFilter(f.value)}>
+            <button key={String(f.value)} type="button" aria-pressed={filter === f.value} className={filter === f.value ? 'chip active' : 'chip'} onClick={() => setFilter(f.value)}>
               <span>{f.label}</span>
               {vaults && <span className="chip-count">{counts[f.value]}</span>}
             </button>
@@ -176,7 +176,7 @@ export function ModeLabel({ mode, threshold, curators, seat }: { mode: Mode; thr
       <span>
         <span className={`mode-pill mode-pill-${mode}`}>
           <span className={`mode-dot mode-${mode}`} aria-hidden="true" style={{ marginTop: 0, width: 7, height: 7, borderRadius: '50%' }} />
-          {MODE_NAME[mode]}{seat ? ' · open seat' : ''}{mode === 2 ? ` · ${threshold}-of-${curators}` : ''}
+          {MODE_NAME[mode]}{seat ? ' · open seat' : ''}{mode === 2 ? ` · ${threshold + 1}-of-${curators}` : ''}
         </span>
         <span className="subtle" style={{ marginTop: 4 }}>{seat ? 'Anyone can buy the job' : mode === 2 ? `${curators} curators approve each other` : MODE_SHORT[mode]}</span>
       </span>

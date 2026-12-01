@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { isAddress, parseUnits, type Address } from 'viem'
+import { formatUnits, isAddress, parseUnits, type Address } from 'viem'
 import { managerAbi, vaultAbi } from '../generated/abis'
 import { readActivity, readVaultDetail, listCurators, MODE_NAME, type CuratorSeat, type Proposal, type VaultDetail } from '../lib/data'
 import { useApp, useLoad, useNow } from '../lib/app'
@@ -294,11 +294,17 @@ function Proposals({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
           {list.map((p) => {
             const isProposer = sameAddr(p.proposer, account)
             const approved = p.approvers.some((a) => sameAddr(a, account))
-            const canApprove = p.status === 'pending' && !isProposer && !approved && (v.config.mode === 1 ? isOwner : !!mySeat || (isOwner && p.need === 1 && p.have === 0))
-            const canExecute = p.status === 'pending' && p.have >= p.need && (isOwner || !!mySeat)
-            const canCancel = p.status === 'pending' && (isProposer || isOwner)
+            // In Collaborative mode the owner's approval counts only once no other curator is active and unsuspended.
+            const ownerCounts = isOwner && !v.curators.some((c) => c.active && !c.suspended && !sameAddr(c.address, p.proposer))
+            const canApprove = p.status === 'pending' && !isProposer && !approved && (v.config.mode === 1 ? isOwner : !!mySeat || ownerCounts)
+            // A curator's approval restarts their slashing window, so the contract takes it only for a range that could
+            // execute now. The owner's approval has no such check.
+            const rangeGone = v.config.mode === 2 && !!mySeat && !(v.tick >= p.lower && v.tick < p.upper)
+            const canExecute = p.status === 'pending' && p.have >= p.need && !!account
+            const canCancel = p.status === 'pending' && isOwner
             const left = p.deadline - chainNow
             const proposer = v.curators.find((c) => sameAddr(c.address, p.proposer))
+            const proposerGone = !proposer?.active || proposer.suspended
             return (
               <li key={p.id} className={`proposal proposal-${p.status}`}>
                 <div className="proposal-head">
@@ -310,6 +316,7 @@ function Proposals({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
                 <div className="proposal-meta subtle">
                   Proposed by <Link to={`/curators/${p.proposer}`}>{proposer?.name ?? shortAddr(p.proposer)}</Link>
                   {p.status === 'pending' && <> · {left > 0 ? `expires in ${fmtDuration(left)}` : 'expired'}</>}
+                  {p.status === 'stale' && proposerGone && <> · the proposer is no longer an active curator</>}
                 </div>
                 {p.status === 'pending' && (
                   <div className="approvals">
@@ -325,10 +332,11 @@ function Proposals({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
                 {(canApprove || canExecute || canCancel) && (
                   <div className="proposal-actions">
                     {canApprove && (
-                      <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => send(`Approve #${p.id}`, { address: v.manager, abi: managerAbi, functionName: 'approve', args: [BigInt(p.id)] })}>
+                      <button className="btn btn-primary btn-sm" disabled={busy || rangeGone} onClick={() => send(`Approve #${p.id}`, { address: v.manager, abi: managerAbi, functionName: 'approve', args: [BigInt(p.id)] })}>
                         {step === `Approve #${p.id}` ? 'Approving…' : 'Approve'}
                       </button>
                     )}
+                    {canApprove && rangeGone && <span className="fine" style={{ alignSelf: 'center' }}>The price has left this range, so curators can’t approve it.</span>}
                     {canExecute && (
                       <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => send(`Execute #${p.id}`, { address: v.manager, abi: managerAbi, functionName: 'execute', args: [BigInt(p.id)] })}>
                         {step === `Execute #${p.id}` ? 'Executing…' : 'Execute'}
@@ -336,7 +344,7 @@ function Proposals({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
                     )}
                     {canCancel && (
                       <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => send(`Cancel #${p.id}`, { address: v.manager, abi: managerAbi, functionName: 'cancel', args: [BigInt(p.id)] })}>
-                        {isProposer ? 'Withdraw' : 'Reject'}
+                        Reject
                       </button>
                     )}
                   </div>
@@ -378,7 +386,7 @@ function MandateCard({ v, bondSym }: { v: VaultDetail; bondSym: string }) {
         <div>
           <h3 className="mini-h">Delegation</h3>
           <dl className="kv-list">
-            <Row label="Mode">{MODE_NAME[v.config.mode]}{v.config.mode === 2 ? `, ${v.config.threshold} approval${v.config.threshold === 1 ? '' : 's'}` : ''}</Row>
+            <Row label="Mode">{MODE_NAME[v.config.mode]}{v.config.mode === 2 ? `, ${v.config.threshold} approval${v.config.threshold === 1 ? '' : 's'} from other curators` : ''}</Row>
             {v.config.mode !== 0 && <Row label="Proposals expire after">{fmtDuration(v.config.proposalTtl)}</Row>}
             <Row label="Curator changes take effect after">{v.config.changeDelay ? fmtDuration(v.config.changeDelay) : 'Immediately'}</Row>
             <Row label="Withdrawals">Always open</Row>
@@ -396,29 +404,35 @@ function OwnerPanel({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
   const { data: curators } = useLoad(listCurators, [], 0)
   const [pick, setPick] = useState('')
   const activeSet = new Set(v.curators.filter((c) => c.active).map((c) => c.address.toLowerCase()))
-  const candidates = (curators ?? []).filter((c) => !activeSet.has(c.address.toLowerCase()))
+  // In Approval mode only the owner approves and nobody approves their own proposal, so the owner can't be a curator.
+  const candidates = (curators ?? []).filter((c) => !activeSet.has(c.address.toLowerCase()) && !(v.config.mode === 1 && sameAddr(c.address, v.owner)))
   const pending = v.changes.filter((c) => !c.done)
   const suspended = v.curators.filter((c) => c.active && c.suspended)
   const nameOf = (a: string) => curators?.find((c) => sameAddr(c.address, a))?.name ?? shortAddr(a)
+  const seatMarket = v.config.seatTaxBpsPerDay > 0
 
   return (
     <Card title="Vault owner" action={<span className="you">You</span>}>
       <p className="card-lede">
-        You can change who manages this vault. Changes take effect after {v.config.changeDelay ? fmtDuration(v.config.changeDelay) : 'no delay'}, which gives LPs time to leave if they disagree. You can remove a slashed curator at once.
+        {seatMarket
+          ? 'The seat market decides who curates this vault. You can remove a slashed holder at once.'
+          : `You can change who manages this vault. Changes take effect after ${v.config.changeDelay ? fmtDuration(v.config.changeDelay) : 'no delay'}, which gives LPs time to leave if they disagree. You can remove a slashed curator at once.`}
       </p>
       <div className="stack">
-        <label className="field">
-          <span>Add a curator</span>
-          <div className="inline-form">
-            <select value={pick} onChange={(e) => setPick(e.target.value)}>
-              <option value="">Choose a registered curator…</option>
-              {candidates.map((c) => <option key={c.address} value={c.address}>{c.name} · {shortAddr(c.address)}</option>)}
-            </select>
-            <button className="btn btn-secondary btn-sm" disabled={busy || !pick} onClick={() => send('Schedule curator change', { address: v.manager, abi: managerAbi, functionName: 'scheduleCuratorChange', args: [pick as Address, true] }).then((ok) => ok && setPick(''))}>
-              Schedule
-            </button>
-          </div>
-        </label>
+        {!seatMarket && (
+          <label className="field">
+            <span>Add a curator</span>
+            <div className="inline-form">
+              <select value={pick} onChange={(e) => setPick(e.target.value)}>
+                <option value="">Choose a registered curator…</option>
+                {candidates.map((c) => <option key={c.address} value={c.address}>{c.name} · {shortAddr(c.address)}</option>)}
+              </select>
+              <button className="btn btn-secondary btn-sm" disabled={busy || !pick} onClick={() => send('Schedule curator change', { address: v.manager, abi: managerAbi, functionName: 'scheduleCuratorChange', args: [pick as Address, true] }).then((ok) => ok && setPick(''))}>
+                Schedule
+              </button>
+            </div>
+          </label>
+        )}
         <ul className="seat-list compact">
           {v.curators.filter((c) => c.active).map((c) => (
             <li key={c.address} className="seat">
@@ -427,7 +441,7 @@ function OwnerPanel({ v, chainNow }: { v: VaultDetail; chainNow: number }) {
               {c.suspended ? (
                 <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => send('Remove curator', { address: v.manager, abi: managerAbi, functionName: 'removeSuspendedCurator', args: [c.address] })}>Remove now</button>
               ) : (
-                <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => send('Schedule curator change', { address: v.manager, abi: managerAbi, functionName: 'scheduleCuratorChange', args: [c.address, false] })}>Schedule removal</button>
+                !seatMarket && <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => send('Schedule curator change', { address: v.manager, abi: managerAbi, functionName: 'scheduleCuratorChange', args: [c.address, false] })}>Schedule removal</button>
               )}
             </li>
           ))}
@@ -520,7 +534,7 @@ function GetStarted({ v }: { v: VaultDetail }) {
     },
     {
       title: 'Deposit',
-      body: v.depositsOpen ? 'Enter amounts below, approve each token once, then deposit. You get vault shares and can withdraw at any time.' : 'Deposits are closed right now (a curator is unbonded or suspended). Try another vault.',
+      body: v.depositsOpen ? 'Enter amounts below, approve each token once, then deposit. You get vault shares and can withdraw at any time.' : 'Deposits are closed while a curator is unbonded, suspended or slashable (a slash report or the curator acting reopens them), and for good once a vault is pruned.',
     },
   ]
 
@@ -643,6 +657,9 @@ function ActionPanel({ v }: { v: VaultDetail }) {
   const shares = u ? (pct >= 100 ? u.shares : (u.shares * BigInt(pct)) / 100n) : 0n
   const frac = v.totalSupply > 0n ? Number(shares) / Number(v.totalSupply) : 0
   const out0 = v.market.amount(0, v.assets[0]) * frac, out1 = v.market.amount(1, v.assets[1]) * frac
+  // Withdraw minimums: 99% of the pro-rata amounts at the last read. Withdrawing also collects pending fees, which
+  // only adds to what the vault pays out, so the transaction reverts only if the price or the range moved since.
+  const minOut = (i: 0 | 1) => (v.totalSupply > 0n ? (((v.assets[i] * shares) / v.totalSupply) * 99n) / 100n : 0n)
 
   let cta: { label: string; onClick?: () => void; disabled?: boolean }
   if (!account) cta = { label: 'Connect wallet', onClick: connect }
@@ -656,20 +673,22 @@ function ActionPanel({ v }: { v: VaultDetail }) {
     else cta = {
       label: 'Deposit',
       onClick: async () => {
-        if (await send('Deposit', { address: v.address, abi: vaultAbi, functionName: 'deposit', args: [amt0, amt1] })) { setA0(''); setA1('') }
+        // Minimum shares: 99% of what simulating this deposit mints, the same tolerance as the withdraw minimums.
+        const minShares = (r: unknown) => [amt0, amt1, ((r as readonly bigint[])[0] * 99n) / 100n]
+        if (await send('Deposit', { address: v.address, abi: vaultAbi, functionName: 'deposit', args: [amt0, amt1, 0n], finalArgs: minShares })) { setA0(''); setA1('') }
       },
     }
   } else if (!u || u.shares === 0n) cta = { label: 'No shares to withdraw', disabled: true }
   else if (shares === 0n) cta = { label: 'Choose an amount', disabled: true }
-  else cta = { label: 'Withdraw', onClick: () => send('Withdraw', { address: v.address, abi: vaultAbi, functionName: 'withdraw', args: [shares] }) }
+  else cta = { label: 'Withdraw', onClick: () => send('Withdraw', { address: v.address, abi: vaultAbi, functionName: 'withdraw', args: [shares, minOut(0), minOut(1)] }) }
 
   return (
     <Card className="action-card">
       <Tabs value={tab} onChange={setTab} options={[{ value: 'deposit', label: 'Deposit' }, { value: 'withdraw', label: 'Withdraw' }]} />
       {tab === 'deposit' ? (
         <div className="stack">
-          <TokenInput label="Deposit up to" symbol={sym0} value={a0} onChange={setA0} balance={u && v.market.amount(0, u.bal[0])} onMax={() => u && setA0(String(v.market.amount(0, u.bal[0])))} />
-          <TokenInput label="and up to" symbol={sym1} value={a1} onChange={setA1} balance={u && v.market.amount(1, u.bal[1])} onMax={() => u && setA1(String(v.market.amount(1, u.bal[1])))} />
+          <TokenInput label="Deposit up to" symbol={sym0} value={a0} onChange={setA0} balance={u && v.market.amount(0, u.bal[0])} onMax={() => u && setA0(formatUnits(u.bal[0], v.decimals[0]))} />
+          <TokenInput label="and up to" symbol={sym1} value={a1} onChange={setA1} balance={u && v.market.amount(1, u.bal[1])} onMax={() => u && setA1(formatUnits(u.bal[1], v.decimals[1]))} />
           <p className="fine">The vault takes what fits its current token mix.</p>
         </div>
       ) : (
@@ -703,10 +722,11 @@ function ActionPanel({ v }: { v: VaultDetail }) {
 function CuratorPanel({ v, seat, chainNow }: { v: VaultDetail; seat: CuratorSeat; chainNow: number }) {
   const { send, approve, busy, step } = useApp()
   const spacing = v.key.tickSpacing
+  // About 600 ticks wide, as a whole number of spacings within the mandate's widths, centred on the current tick.
   const suggest = () => {
-    const half = Math.max(spacing, Math.round(Math.min(v.maxWidth, Math.max(v.minWidth, 600)) / 2 / spacing) * spacing)
-    const center = Math.round(v.tick / spacing) * spacing
-    return [center - half, center + half] as const
+    const n = Math.max(1, Math.min(Math.floor(v.maxWidth / spacing), Math.max(Math.ceil(v.minWidth / spacing), Math.round(600 / spacing))))
+    const lower = Math.round(v.tick / spacing - n / 2) * spacing
+    return [lower, lower + n * spacing] as const
   }
   const [lo, setLo] = useState(() => String(suggest()[0]))
   const [hi, setHi] = useState(() => String(suggest()[1]))
@@ -777,7 +797,7 @@ function CuratorPanel({ v, seat, chainNow }: { v: VaultDetail; seat: CuratorSeat
         {seat.active && !seat.suspended && (
           <div className="inline-form">
             <div className="input-suffix grow">
-              <input inputMode="decimal" placeholder="Add to bond" value={bond} onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setBond(e.target.value)} />
+              <input inputMode="decimal" aria-label="Amount to add to bond" placeholder="Add to bond" value={bond} onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setBond(e.target.value)} />
               <span>{bondSym}</span>
             </div>
             <button
@@ -795,7 +815,7 @@ function CuratorPanel({ v, seat, chainNow }: { v: VaultDetail; seat: CuratorSeat
           ) : (
             <div className="inline-form">
               <div className="input-suffix grow">
-                <input inputMode="decimal" placeholder="Request withdrawal" value={unbond} onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setUnbond(e.target.value)} />
+                <input inputMode="decimal" aria-label="Bond amount to withdraw" placeholder="Request withdrawal" value={unbond} onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setUnbond(e.target.value)} />
                 <span>{bondSym}</span>
               </div>
               <button className="btn btn-secondary btn-sm" disabled={busy || unbondAmt === 0n} onClick={() => send('Request bond withdrawal', { address: v.manager, abi: managerAbi, functionName: 'requestBondWithdrawal', args: [unbondAmt] }).then((ok) => ok && setUnbond(''))}>

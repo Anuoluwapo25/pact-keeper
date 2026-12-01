@@ -9,11 +9,13 @@ import { fmtNum } from './format'
 
 export default function Landing() {
   const [vaults, setVaults] = useState<VaultSummary[]>()
+  const [failed, setFailed] = useState(false)
   const [curators, setCurators] = useState<CuratorProfile[]>()
   useEffect(() => {
     if (!DEPLOYMENT) return
-    listVaults().then(setVaults).catch(() => setVaults([]))
-    listCurators().then(setCurators).catch(() => setCurators([]))
+    // A failed read leaves the figures at "—" and the board says so, rather than showing an empty protocol.
+    listVaults().then(setVaults).catch(() => setFailed(true))
+    listCurators().then(setCurators).catch(() => {})
   }, [])
 
   const quotes = new Set((vaults ?? []).map((v) => v.market.quote))
@@ -22,7 +24,7 @@ export default function Landing() {
   const bondSyms = new Set((vaults ?? []).map(bondSymbol))
   const withTime = (vaults ?? []).filter((v) => v.perf.totalSeconds > 0)
   const avgUptime = withTime.length ? withTime.reduce((s, v) => s + v.perf.uptime, 0) / withTime.length : 0
-  const top = [...(vaults ?? [])].sort((a, b) => b.perf.uptime - a.perf.uptime).slice(0, 4)
+  const top = [...(vaults ?? [])].sort((a, b) => uptimeOrLast(b) - uptimeOrLast(a)).slice(0, 4)
   const live = !!vaults && vaults.length > 0
 
   return (
@@ -61,7 +63,7 @@ export default function Landing() {
           <div className="hero2-board" aria-label="Live curator league">
             <div className="board-head">
               <span>Curator league</span>
-              <span className="board-live"><span className="live-dot" />{live ? `Live · ${NETWORK_NAME}` : 'Illustration'}</span>
+              <span className="board-live"><span className="live-dot" />{live ? `Live · ${NETWORK_NAME}` : failed ? `Illustration · couldn’t read ${NETWORK_NAME}` : 'Illustration'}</span>
             </div>
             {(live ? top.map(toRow) : SAMPLE).map((row, i) => (
               <BoardRow key={row.name + i} rank={i + 1} row={row} />
@@ -72,7 +74,7 @@ export default function Landing() {
         <div className="container">
           <div className="hero2-stats">
             <BigStat value={vaults ? String(vaults.length) : '—'} label="curated vaults" />
-            <BigStat value={vaults ? fmtPct(avgUptime, 0) : '—'} label="average uptime" />
+            <BigStat value={withTime.length ? fmtPct(avgUptime, 0) : '—'} label="average uptime" />
             <BigStat value={vaults ? (quotes.size === 1 ? `${fmtNum(tvl)} ${[...quotes][0]}` : '—') : '—'} label="under curation" />
             <BigStat value={vaults ? (bondSyms.size === 1 ? `${fmtNum(bonded)} ${[...bondSyms][0]}` : '—') : '—'} label="bonds at stake" />
           </div>
@@ -158,7 +160,7 @@ export default function Landing() {
       <section className="container sec" id="guarantees">
         <div className="sec-head">
           <span className="kicker">Guarantees</span>
-          <h2 className="display">Enforced by code. Covered by 114 tests.</h2>
+          <h2 className="display">Enforced by code. Covered by fuzz and invariant tests.</h2>
         </div>
         <div className="guar">
           <Guar icon="exit" title="Exit any time" line="Withdrawals never depend on curators." />
@@ -222,6 +224,9 @@ const SAMPLE: Row[] = [
   { name: '2-of-3 · WETH/USDC', curator: 'Pact Labs +2', uptime: 0.76, fees: '68 USDC' },
   { name: 'Seat B · WETH/USDC', curator: 'Delta Works', uptime: 0.11, fees: '68 USDC', seat: 'free' },
 ]
+
+/** Uptime for ranking; a vault the hook has no record of (pruned, or just created) ranks last. */
+const uptimeOrLast = (v: VaultSummary) => (Number.isFinite(v.perf.uptime) ? v.perf.uptime : -1)
 
 function toRow(v: VaultSummary): Row {
   const active = v.curators.filter((c) => c.active)
