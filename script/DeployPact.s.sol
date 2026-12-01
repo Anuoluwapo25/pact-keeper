@@ -41,12 +41,13 @@ interface IWETH {
 /// Tokens:
 ///   Sepolia: Circle's USDC (6 decimals) and WETH9 (18 decimals). The broadcaster needs USDC from
 ///            https://faucet.circle.com (default seed: 8 USDC with demo curators, 2 without) and Sepolia ETH (it wraps
-///            what it needs: ~0.11 ETH with demo curators, ~0.04 without, and tops each demo curator wallet up to
-///            CURATOR_GAS, 0.05 ETH, for gas).
+///            what it needs: ~0.10 ETH with demo curators, ~0.04 without, and tops each demo curator wallet up to
+///            DEMO_CURATOR_GAS, default 0.05 ETH, for gas).
 ///   Anvil:   mock tokens with the same symbols and decimals, minted freely.
 ///
 /// Environment (all optional): PACT_USDC, PACT_WETH, PACT_ROUTER, PACT_ETH_PRICE (default 3000),
-///   DEMO_USDC_PER_VAULT (in USDC, default 2 on Sepolia and 10000 locally), DEMO_CURATOR_KEYS
+///   DEMO_USDC_PER_VAULT (in USDC, default 2 on Sepolia and 10000 locally), DEMO_CURATOR_KEYS, DEMO_CURATOR_GAS
+///   (wei each demo curator is topped up to; lower it when gas is cheap, e.g. 10000000000000000 for 0.01 ETH)
 ///
 /// Anvil:   forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <anvil key>
 ///          (script/local-demo.sh needs the demo curators: DEMO_CURATOR_KEYS=<anvil key 1>,<anvil key 2>, see its header)
@@ -65,6 +66,7 @@ contract DeployPact is Script {
     // ETH each demo curator wallet is topped up to for gas. The Sepolia command's 10x gas multiplier gives a curator's
     // `register` a gas limit of about 2M, and a node only accepts a transaction when the sender's balance covers
     // gas limit × max fee per gas: 0.05 ETH covers a curator's seven transactions up to a max fee of about 15 gwei.
+    // DEMO_CURATOR_GAS overrides it.
     uint256 constant CURATOR_GAS = 0.05 ether;
 
     IPoolManager poolManager;
@@ -209,9 +211,10 @@ contract DeployPact is Script {
         address c2 = vm.addr(k2);
 
         // Gas money and bond WETH for the throwaway curator wallets (testnet only).
+        uint256 gasMoney = vm.envOr("DEMO_CURATOR_GAS", CURATOR_GAS);
         vm.startBroadcast();
-        if (c1.balance < CURATOR_GAS) payable(c1).transfer(CURATOR_GAS - c1.balance);
-        if (c2.balance < CURATOR_GAS) payable(c2).transfer(CURATOR_GAS - c2.balance);
+        if (c1.balance < gasMoney) payable(c1).transfer(gasMoney - c1.balance);
+        if (c2.balance < gasMoney) payable(c2).transfer(gasMoney - c2.balance);
         weth.transfer(c1, SEAT_BOND + 2 * BOND); // c1 curates three vaults (one seat)
         weth.transfer(c2, BOND);
         vm.stopBroadcast();
