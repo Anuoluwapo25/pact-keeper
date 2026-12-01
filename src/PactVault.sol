@@ -417,24 +417,26 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
     }
 
     /// @dev Swaps idle tokens so that `maxExposureBps` of the vault's value can be deployed in [lower, upper) at the
-    ///      current price. The swap's price limit is `maxSwapSlippageBps` away from the current price, clamped so the
-    ///      price stays inside the new range: a swap that would go further fills partially instead of reverting, and
+    ///      current price. The swap's price limit is `maxSwapSlippageBps` away from the start-of-block price (not the
+    ///      current one, so a price pushed earlier in the block can't widen it), clamped so the price stays inside the
+    ///      new range: a swap that would go further fills partially instead of reverting, and
     ///      the minimum-deployment check in `_liquidityToDeploy` decides whether that was enough.
     function _swapForRange(int24 lower, int24 upper) internal returns (BalanceDelta delta) {
         (uint160 sqrtP,,,) = poolManager.getSlot0(_poolId);
         (bool zeroForOne, uint256 amountIn) = _swapNeeded(lower, upper, sqrtP);
         if (amountIn == 0) return delta;
 
+        uint160 ref = IPactHook(address(hooks)).getStartOfBlockPrice(_poolId);
         uint160 limit;
         if (zeroForOne) {
-            limit = uint160(FullMath.mulDiv(sqrtP, 2 * BPS - maxSwapSlippageBps, 2 * BPS));
+            limit = uint160(FullMath.mulDiv(ref, 2 * BPS - maxSwapSlippageBps, 2 * BPS));
             uint160 floor = TickMath.getSqrtPriceAtTick(lower + 1);
             if (limit < floor) limit = floor;
             if (limit >= sqrtP) return delta;
         } else {
             // sqrt(1 + x) >= 1 + x/2 - x^2/8, so this never lets the price move more than the mandate allows.
             uint256 b = maxSwapSlippageBps;
-            limit = uint160(FullMath.mulDiv(sqrtP, 8 * BPS * BPS + 4 * BPS * b - b * b, 8 * BPS * BPS));
+            limit = uint160(FullMath.mulDiv(ref, 8 * BPS * BPS + 4 * BPS * b - b * b, 8 * BPS * BPS));
             uint160 ceiling = TickMath.getSqrtPriceAtTick(upper) - 1;
             if (limit > ceiling) limit = ceiling;
             if (limit <= sqrtP) return delta;

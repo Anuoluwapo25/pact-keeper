@@ -122,6 +122,10 @@ contract Handler is Test {
     uint256 public approvedOutOfRange;
     uint256 public bondReleasedEarly;
     uint256 public depositBeforeSeatTax;
+    uint256 public deploymentBelowMin;
+    uint256 public deploymentAboveCap;
+    uint256 public swapBeyondLimit;
+    uint256 public swappedRebalances;
     mapping(address => uint256) public bondIn;
     mapping(address => uint256) public bondOut;
 
@@ -291,10 +295,12 @@ contract Handler is Test {
         _prepareRebalance(vaults[i], who >> 32);
         (int24 lo, int24 hi) = _rangeAround(kSeed, wSeed);
         bool suspended = m.curatorInfo(c).suspended;
+        (uint160 startOfBlock, uint160 pre) = _prices();
         vm.prank(c);
         try m.rebalance(lo, hi) {
             _ok();
             if (suspended) actedWhileSuspended++;
+            _checkFunding(vaults[i], startOfBlock, pre);
         } catch {}
     }
 
@@ -344,11 +350,13 @@ contract Handler is Test {
         _prepareRebalance(vaults[i], who);
         PactManager.Curator memory pc = m.curatorInfo(m.getProposal(id).proposer);
         (uint256 have, uint256 need) = m.approvalStatus(id);
+        (uint160 startOfBlock, uint160 pre) = _prices();
         vm.prank(lps[(who >> 8) % lps.length]);
         try m.execute(id) {
             _ok();
             if (!pc.active || pc.suspended) actedWhileSuspended++;
             if (have < need) executedWithoutApprovals++;
+            _checkFunding(vaults[i], startOfBlock, pre);
         } catch {}
     }
 
@@ -591,6 +599,7 @@ contract Handler is Test {
             "createVault",
             "pruneVault"
         ];
+        console.log("rebalances that swapped:", swappedRebalances);
         console.log("successful calls per action in this run:");
         for (uint256 i; i < N_ACTS; ++i) {
             console.log(string.concat("  ", names[i]), ok[i]);
@@ -598,6 +607,39 @@ contract Handler is Test {
     }
 
     // ---------------------------------------------------------------- internals
+
+    function _prices() internal view returns (uint160 startOfBlock, uint160 current) {
+        startOfBlock = hook.getStartOfBlockPrice(poolId);
+        (current,,,) = manager.getSlot0(poolId);
+    }
+
+    /// @dev After a successful rebalance: the share of the vault's value in its position lies between the mandate's
+    ///      minimum (while the vault has LPs) and its cap, and a swap the rebalance made left the price within
+    ///      `maxSwapSlippageBps` of the start-of-block price. 1 bps of tolerance for rounding, and the cap is not
+    ///      judged on dust (a 25-wei vault is 4% over a cap by one wei).
+    function _checkFunding(PactVault v, uint160 startOfBlock, uint160 pre) internal {
+        (uint160 sqrtP,,,) = manager.getSlot0(poolId);
+        uint256 priceX96 = uint256(sqrtP) * uint256(sqrtP) >> 96;
+        (uint256 t0, uint256 t1) = v.totalAmounts();
+        uint256 total = t0 * priceX96 / (1 << 96) + t1;
+        if (total != 0) {
+            uint256 idle = v.idle0() * priceX96 / (1 << 96) + v.idle1();
+            uint256 deployedBps = (total - idle) * 10_000 / total;
+            if (v.totalSupply() > v.MIN_SHARES() && deployedBps + 1 < v.minDeployedBps()) deploymentBelowMin++;
+            // Rounding can put a few wei over the cap; only a vault worth more than dust can show it in bps.
+            if (total > 1e9 && deployedBps > uint256(v.maxExposureBps()) + 1) deploymentAboveCap++;
+        }
+        if (sqrtP != pre) {
+            swappedRebalances++;
+            uint256 b = v.maxSwapSlippageBps();
+            if (b == 0) {
+                swapBeyondLimit++;
+            } else {
+                uint256 ratio = uint256(sqrtP) * uint256(sqrtP) / startOfBlock * 10_000 / startOfBlock;
+                if (ratio + b + 1 < 10_000 || ratio > 10_000 + b + 1) swapBeyondLimit++;
+            }
+        }
+    }
 
     function _ok() internal {
         ok[uint256(_current)]++;
@@ -944,14 +986,18 @@ contract PactInvariantsTest is PactBase {
 
         vs.push(vault);
         ms.push(pact);
-        _createAsBoss(seatCfg, _one(curator2));
-        _createAsBoss(approvalCfg, _one(curator3));
-        _createAsBoss(collabCfg, _three(curator, curator2, curator4));
+        // The seat-market and Collaborative vaults fund their rebalances with a swap, under a deployment minimum and
+        // an exposure cap; the Autonomous and Approval vaults keep the no-swap rules.
+        _createAsBoss(seatCfg, _one(curator2), true);
+        _createAsBoss(approvalCfg, _one(curator3), false);
+        _createAsBoss(collabCfg, _three(curator, curator2, curator4), true);
     }
 
-    function _createAsBoss(PactManager.Config memory cfg, address[] memory curators) internal {
+    function _createAsBoss(PactManager.Config memory cfg, address[] memory curators, bool funded) internal {
+        PactFactory.CreateParams memory p = _params(key, cfg, curators);
+        if (funded) (p.maxSwapSlippageBps, p.minDeployedBps, p.maxExposureBps) = (200, 5000, 9000);
         vm.prank(boss);
-        (address va, address ma) = factory.createVault(_params(key, cfg, curators));
+        (address va, address ma) = factory.createVault(p);
         vs.push(PactVault(va));
         ms.push(PactManager(ma));
     }
@@ -1380,6 +1426,17 @@ contract PactInvariantsTest is PactBase {
             bool inRange = tick >= lo && tick < hi;
             assertEq(hook.outOfRangeSince(list[i]) == 0, inRange, "out-of-range clock out of sync");
         }
+    }
+
+    /// @notice Every successful rebalance puts between the mandate's minimum and its cap of the vault's value to work,
+    ///         and a rebalance's own swap never moves the price further than the mandate allows from the start of
+    ///         the block, whoever moved it earlier in that block.
+    /// forge-config: default.invariant.runs = 16
+    /// forge-config: default.invariant.depth = 400
+    function invariant_rebalanceFundingRules() public view {
+        assertEq(handler.deploymentBelowMin(), 0, "rebalance deployed less than the minimum");
+        assertEq(handler.deploymentAboveCap(), 0, "rebalance deployed more than the cap");
+        assertEq(handler.swapBeyondLimit(), 0, "rebalance swap moved the price beyond its limit");
     }
 
     /// @notice Whatever was proposed or approved, a vault's range always satisfies its mandate.

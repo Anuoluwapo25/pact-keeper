@@ -193,6 +193,26 @@ contract RebalanceSwapTest is PactBase {
         assertGt(v.positionLiquidity(), 0);
     }
 
+    /// @notice A sandwich can't stack the two price limits. An attacker who moves the price within the in-block
+    ///         deviation limit before the rebalance doesn't widen the swap's window: the swap's limit is measured
+    ///         from the start-of-block price, so the price ends at most `maxSwapSlippageBps` from where the block began.
+    function test_swapLimit_isMeasuredFromStartOfBlock() public {
+        _addOutsideLiquidity(50e18); // thin, so the vault's swap runs into its limit
+        (PactVault v, PactManager m) = _vaultWith(200, 0, 10_000);
+        _depositInto(v, 100e18, 100e18);
+        _exitDown();
+        (uint160 startOfBlock,,,) = manager.getSlot0(poolId);
+
+        // Same block: push the price down about 0.9% (within the 1% in-block limit), then rebalance.
+        _swap(true, 1e30, -690);
+        assertLe(v.priceDeviationBps(), MAX_DEV_BPS);
+        _rebalance(m, -1200, -600);
+
+        (uint160 sqrtAfter,,,) = manager.getSlot0(poolId);
+        uint256 ratioBps = uint256(sqrtAfter) * uint256(sqrtAfter) / uint256(startOfBlock) * BPS / startOfBlock;
+        assertGe(ratioBps, BPS - 200, "price ended more than 2% from the start of the block");
+    }
+
     /// @notice If the bounded swap can't fund enough, the minimum makes the whole rebalance revert.
     function test_thinPool_belowMinimum_reverts() public {
         _addOutsideLiquidity(50e18);

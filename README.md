@@ -49,7 +49,7 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
 3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
 4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
-5. `forge test`, which runs 248 tests in 20 suites, then [Known limitations](#known-limitations).
+5. `forge test`, which runs 250 tests in 20 suites, then [Known limitations](#known-limitations).
 
 ## The mechanism in 30 seconds
 
@@ -161,7 +161,7 @@ forge test
 FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foundry 1.10)
 ```
 
-`forge test` and the Solar run each execute the same 248 tests in 20 suites, and all of them pass locally.
+`forge test` and the Solar run each execute the same 250 tests in 20 suites, and all of them pass locally.
 
 <details>
 <summary>What the 20 suites cover</summary>
@@ -171,7 +171,7 @@ FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foun
 | `PactHook.t.sol`, `PactHook.Permissions.t.sol` | exact permission set and address bits, registry, multiple vaults per pool up to the cap, per-vault clocks, uptime accounting, open pool (any LP can add and remove), no hook call on removals, callbacks restricted to the PoolManager, dynamic-fee pools rejected |
 | `PactVault.DepositWithdraw.t.sol`, `PactVault.Hardening.t.sol` | share math, fees, slippage on deposit and withdraw, fuzzed rounding, no overflow in share pricing, mandate validation |
 | `PactVault.Rebalance.t.sol` | every mandate breach reverts, the vault only obeys its manager |
-| `PactVault.RebalanceSwap.t.sol` | recovery after a full exit swaps and deploys at least the minimum, a hollow recovery reverts, the swap stops at its price limit and never leaves the new range, the exposure cap keeps a reserve, LP value kept within fee + slippage, fuzzed bounds |
+| `PactVault.RebalanceSwap.t.sol` | recovery after a full exit swaps and deploys at least the minimum, a hollow recovery reverts, the swap stops at its price limit (measured from the start of the block, so a sandwich can't widen it) and never leaves the new range, the exposure cap keeps a reserve, LP value kept within fee + slippage, fuzzed bounds |
 | `PactVault.OutOfRange.t.sol` | clock start and reset, exclusive upper bound, slash timing |
 | `PactVault.BondSlash.t.sol` | bond delay, minimum-bond floor, slash effects, no double slash, withdrawals with a zero bond, curator can't move LP funds |
 | `PactVault.Credits.t.sol` | nobody can deposit ahead of a slash or a seat-tax payment and take a share of it in the same transaction |
@@ -181,7 +181,7 @@ FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foun
 | `PactFactory.Prune.t.sol` | pruning unfunded vaults, a pruned vault takes no deposits and still pays out |
 | `PactDecimals.t.sol` | USDC (6 decimals) / WETH (18 decimals) at a realistic price: faucet-sized deposits, WETH bond, rebalance, slash, withdraw |
 | `PactFlow.t.sol` | happy path |
-| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated |
+| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated, every rebalance (with and without swaps) deploys between the mandate's minimum and cap and its swap stays within its price limit |
 
 </details>
 
