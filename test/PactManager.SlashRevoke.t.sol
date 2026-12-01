@@ -37,7 +37,7 @@ contract SlashRevokeTest is PactBase {
     function test_approval_curatorWhoProposedIsProtected() public {
         vm.warp(10_000);
         _pushOutOfRangeDown(); // episode starts at 10_000
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.warp(10_000 + 3600);
         vm.prank(curator);
         am.propose(-900, -300); // valid fix; the owner ignores it
@@ -56,7 +56,7 @@ contract SlashRevokeTest is PactBase {
     function test_collaborative_onlyInactiveCuratorSlashed() public {
         vm.warp(10_000);
         _pushOutOfRangeDown();
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.warp(10_000 + 3600); // an hour into the episode
         vm.prank(curator);
         uint256 id = cm.propose(-900, -300);
@@ -88,7 +88,7 @@ contract SlashRevokeTest is PactBase {
 
     function test_slashOnlyAffectsItsOwnVault() public {
         _pushOutOfRangeDown(); // every vault in the pool is out of range
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         uint256 otherBond = am.curatorInfo(curator).bond;
         cm.slash(curator3);
         assertEq(am.curatorInfo(curator).bond, otherBond);
@@ -97,7 +97,7 @@ contract SlashRevokeTest is PactBase {
 
     function test_unbondedCurator_notSlashable() public {
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         (PactVault v, PactManager m) = _createVault(key, _config(PactManager.Mode.Autonomous, 0), _one(curator2));
         v; // never bonded, never received deposits
         assertFalse(m.isSlashable(curator2));
@@ -115,7 +115,7 @@ contract SlashRevokeTest is PactBase {
 
     function test_afterSlash_depositsCloseUntilOwnerReplacesCurator() public {
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         am.slash(curator);
         assertFalse(am.depositsOpen());
 
@@ -129,7 +129,7 @@ contract SlashRevokeTest is PactBase {
         uint256 ch = am.scheduleCuratorChange(curator2, true);
         vm.expectRevert(PactManager.ChangeNotReady.selector);
         am.executeCuratorChange(ch);
-        vm.warp(block.timestamp + CHANGE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + CHANGE_DELAY);
         am.executeCuratorChange(ch);
         assertFalse(am.depositsOpen(), "new curator not bonded yet");
         _postBond(am, curator2, MIN_BOND);
@@ -144,12 +144,12 @@ contract SlashRevokeTest is PactBase {
         cm.scheduleCuratorChange(curator3, false);
 
         uint256 ch = cm.scheduleCuratorChange(curator3, false);
-        vm.warp(block.timestamp + CHANGE_DELAY - 1);
+        vm.warp(vm.getBlockTimestamp() + CHANGE_DELAY - 1);
         vm.expectRevert(PactManager.ChangeNotReady.selector);
         cm.executeCuratorChange(ch);
 
         cm.cancelCuratorChange(ch);
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         vm.expectRevert(PactManager.UnknownChange.selector);
         cm.executeCuratorChange(ch);
         assertTrue(cm.curatorInfo(curator3).active);
@@ -162,7 +162,7 @@ contract SlashRevokeTest is PactBase {
 
     function test_autonomous_cannotHaveTwoCurators() public {
         uint256 ch = pact.scheduleCuratorChange(curator2, true);
-        vm.warp(block.timestamp + CHANGE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + CHANGE_DELAY);
         vm.expectRevert(PactManager.TooManyCurators.selector);
         pact.executeCuratorChange(ch);
     }
@@ -177,10 +177,10 @@ contract SlashRevokeTest is PactBase {
         cm.approve(id);
 
         uint256 ch = cm.scheduleCuratorChange(curator, false);
-        vm.warp(block.timestamp + CHANGE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + CHANGE_DELAY);
         cm.executeCuratorChange(ch);
 
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         vm.prank(curator2);
         vm.expectRevert(PactManager.ProposalExpired.selector); // TTL (1h) < delay (2 days)
         cm.execute(id);
@@ -199,23 +199,23 @@ contract SlashRevokeTest is PactBase {
 
     function test_removedCurator_notSlashableForLaterEpisode() public {
         uint256 ch = cm.scheduleCuratorChange(curator3, false);
-        vm.warp(block.timestamp + CHANGE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + CHANGE_DELAY);
         cm.executeCuratorChange(ch); // removed while in range
 
         _pushOutOfRangeDown(); // the episode starts after the removal
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         assertFalse(cm.isSlashable(curator3));
         assertTrue(cm.isSlashable(curator2), "still-active curators who did nothing are");
     }
 
     function test_removedCurator_canWithdrawWholeBondAfterDelay() public {
         uint256 ch = cm.scheduleCuratorChange(curator3, false);
-        vm.warp(block.timestamp + CHANGE_DELAY);
+        vm.warp(vm.getBlockTimestamp() + CHANGE_DELAY);
         cm.executeCuratorChange(ch);
 
         vm.startPrank(curator3);
         cm.requestBondWithdrawal(20e18);
-        vm.warp(block.timestamp + 7 days);
+        vm.warp(vm.getBlockTimestamp() + 7 days);
         uint256 before = _bal(currency0, curator3);
         cm.executeBondWithdrawal();
         vm.stopPrank();
@@ -273,7 +273,7 @@ contract SlashRevokeTest is PactBase {
         vm.expectRevert(PactFactory.CannotPrune.selector);
         factory.pruneVault(address(av)); // has deposits
 
-        vm.warp(block.timestamp + 1 days);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
         uint256 before = hook.vaultsOf(poolId).length;
         factory.pruneVault(address(empty));
         assertEq(hook.vaultsOf(poolId).length, before - 1);

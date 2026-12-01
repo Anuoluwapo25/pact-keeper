@@ -44,7 +44,7 @@ contract OutOfRangeTest is PactBase {
     function test_rebalance_resetsClock() public {
         _pushOutOfRangeDown();
         assertGt(_oor(), 0);
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         pact.rebalance(-900, -300);
         assertEq(_oor(), 0);
@@ -56,12 +56,12 @@ contract OutOfRangeTest is PactBase {
         pact.slash(curator); // never out of range
 
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR); // exactly the limit: not yet "more than"
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR); // exactly the limit: not yet "more than"
         vm.prank(reporter);
         vm.expectRevert(PactManager.NotNegligent.selector);
         pact.slash(curator);
 
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         vm.prank(reporter);
         pact.slash(curator);
         assertTrue(_suspended());
@@ -69,11 +69,11 @@ contract OutOfRangeTest is PactBase {
 
     function test_curatorCanAvoidSlashByRebalancingInTime() public {
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR - 1);
-        vm.roll(block.number + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR - 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         pact.rebalance(-900, -300);
-        vm.warp(block.timestamp + 2);
+        vm.warp(vm.getBlockTimestamp() + 2);
         vm.expectRevert(PactManager.NotNegligent.selector);
         pact.slash(curator);
     }

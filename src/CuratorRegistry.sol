@@ -38,6 +38,9 @@ contract CuratorRegistry is ICuratorRegistry {
     mapping(address => Profile) internal _profiles;
     mapping(address => Stats) internal _stats;
     mapping(address => address[]) internal _vaultsOf;
+    /// @dev curator => vault => listed in `_vaultsOf`, so recording a join costs the same however many vaults a
+    ///      curator has joined.
+    mapping(address => mapping(address => bool)) internal _joined;
     mapping(address => bool) public isManager;
     address[] internal _curators;
 
@@ -101,13 +104,9 @@ contract CuratorRegistry is ICuratorRegistry {
 
     function recordJoined(address curator, address vault) external onlyManager {
         Stats storage s = _stats[curator];
-        address[] storage list = _vaultsOf[curator];
-        bool known;
-        for (uint256 i; i < list.length; ++i) {
-            if (list[i] == vault) known = true;
-        }
-        if (!known) {
-            list.push(vault);
+        if (!_joined[curator][vault]) {
+            _joined[curator][vault] = true;
+            _vaultsOf[curator].push(vault);
             ++s.vaultsJoined;
         }
         ++s.activeVaults;

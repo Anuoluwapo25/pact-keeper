@@ -52,6 +52,12 @@ contract PactHook is BaseHook, IPactHook {
         uint64 inRangeSince; // start of the current in-range period (meaningful while outOfRangeSince == 0)
     }
 
+    /// @notice A pool's price at the start of a block and that block's number, packed in one slot.
+    struct BlockPrice {
+        uint160 sqrtPriceX96;
+        uint96 blockNumber;
+    }
+
     /// @notice Tracked state per registered vault.
     mapping(address => VaultState) public vaultState;
     /// @notice Hook-measured performance per vault. Read it through `uptime`.
@@ -60,10 +66,9 @@ contract PactHook is BaseHook, IPactHook {
     mapping(address => PoolId) public poolOfVault;
     /// @dev Registered vaults per pool.
     mapping(PoolId => address[]) internal _vaults;
-    /// @notice Block number in which `startOfBlockPrice` was last recorded.
-    mapping(PoolId => uint256) public lastObservedBlock;
-    /// @dev Raw recorded price; read it through `getStartOfBlockPrice`.
-    mapping(PoolId => uint160) internal startOfBlockPrice;
+    /// @dev Last recorded start-of-block price per pool; read it through `getStartOfBlockPrice` and
+    ///      `lastObservedBlock`.
+    mapping(PoolId => BlockPrice) internal _blockPrice;
 
     error NotRegistrar();
     error NotVault();
@@ -91,13 +96,15 @@ contract PactHook is BaseHook, IPactHook {
     }
 
     /// @inheritdoc BaseHook
+    /// @dev Removals need no callback: v4 positions are keyed by their owner, so nobody can touch a vault's position
+    ///      except the vault itself.
     function getHookPermissions() public pure override returns (Hooks.Permissions memory) {
         return Hooks.Permissions({
             beforeInitialize: false,
             afterInitialize: false,
             beforeAddLiquidity: true,
             afterAddLiquidity: false,
-            beforeRemoveLiquidity: true,
+            beforeRemoveLiquidity: false,
             afterRemoveLiquidity: false,
             beforeSwap: true,
             afterSwap: true,
@@ -191,8 +198,14 @@ contract PactHook is BaseHook, IPactHook {
     /// @dev If no swap happened yet this block, the current price cannot have been moved within this block,
     ///      so the current price is returned.
     function getStartOfBlockPrice(PoolId poolId) external view returns (uint160 sqrtPriceX96) {
-        if (lastObservedBlock[poolId] == block.number) return startOfBlockPrice[poolId];
+        BlockPrice memory p = _blockPrice[poolId];
+        if (p.blockNumber == block.number) return p.sqrtPriceX96;
         (sqrtPriceX96,,,) = poolManager.getSlot0(poolId);
+    }
+
+    /// @notice Block number in which the pool's start-of-block price was last recorded.
+    function lastObservedBlock(PoolId poolId) external view returns (uint256) {
+        return _blockPrice[poolId].blockNumber;
     }
 
     /// @inheritdoc IPactHook
@@ -240,27 +253,15 @@ contract PactHook is BaseHook, IPactHook {
         return this.beforeAddLiquidity.selector;
     }
 
-    /// @dev Removals are unrestricted: v4 positions are keyed by their owner, so nobody can touch a vault's position
-    ///      except the vault itself. Kept as a permission so the hook's address flags stay the same.
-    function _beforeRemoveLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
-        internal
-        pure
-        override
-        returns (bytes4)
-    {
-        return this.beforeRemoveLiquidity.selector;
-    }
-
     function _beforeSwap(address, PoolKey calldata key, SwapParams calldata, bytes calldata)
         internal
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
         PoolId id = key.toId();
-        if (lastObservedBlock[id] != block.number) {
+        if (_blockPrice[id].blockNumber != block.number) {
             (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(id);
-            startOfBlockPrice[id] = sqrtPriceX96;
-            lastObservedBlock[id] = block.number;
+            _blockPrice[id] = BlockPrice(sqrtPriceX96, uint96(block.number));
             emit StartOfBlockPriceRecorded(id, block.number, sqrtPriceX96);
         }
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);

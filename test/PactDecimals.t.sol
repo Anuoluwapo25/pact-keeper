@@ -118,20 +118,20 @@ contract DecimalsTest is PactBase {
         assertGt(hook.outOfRangeSince(address(v)), 0);
 
         // The curator can still fix it in time...
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         m.rebalance(centre - 900, centre - 300);
         assertEq(hook.outOfRangeSince(address(v)), 0);
 
         // ...and a later neglected episode is slashed in WETH, credited to LPs.
-        vm.warp(block.timestamp + INTERVAL);
+        vm.warp(vm.getBlockTimestamp() + INTERVAL);
         swapRouter.swap(
             k,
             SwapParams(true, -int256(usdcIs0 ? out : 100 ether), TickMath.getSqrtPriceAtTick(centre - 1500)),
             PoolSwapTest.TestSettings(false, false),
             ""
         );
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         uint256 idleBefore = usdcIs0 ? v.idle1() : v.idle0();
         uint256 repBefore = weth.balanceOf(reporter);
         vm.prank(reporter);

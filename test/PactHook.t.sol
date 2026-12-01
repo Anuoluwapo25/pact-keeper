@@ -11,7 +11,6 @@ import {BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
-import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
@@ -29,10 +28,7 @@ contract PactHookTest is Test, Deployers {
     PoolId id;
     address registrar = makeAddr("registrar");
 
-    uint160 constant FLAGS = uint160(
-        Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-            | Hooks.AFTER_SWAP_FLAG
-    );
+    uint160 constant FLAGS = uint160(Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG);
 
     function setUp() public {
         deployFreshManagerAndRouters();
@@ -225,16 +221,6 @@ contract PactHookTest is Test, Deployers {
             SwapParams(zeroForOne, -1e18, TickMath.getSqrtPriceAtTick(tick)),
             PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
             ZERO_BYTES
-        );
-    }
-
-    function _wrapped(bytes4 hookSelector, bytes4 reason) internal view returns (bytes memory) {
-        return abi.encodeWithSelector(
-            CustomRevert.WrappedError.selector,
-            address(hook),
-            hookSelector,
-            abi.encodeWithSelector(reason),
-            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
         );
     }
 }

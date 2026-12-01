@@ -53,7 +53,7 @@ contract SeatsTest is PactBase {
         assertTrue(sm.depositsOpen());
 
         // The new holder manages the vault; the old one can't.
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         vm.expectRevert(PactManager.NotCurator.selector);
         sm.rebalance(-240, 240);
@@ -109,7 +109,7 @@ contract SeatsTest is PactBase {
 
     function test_tax_accruesDaily_toLPs() public {
         uint256 price = sm.seatPrice();
-        vm.warp(block.timestamp + 1 days);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
         uint256 owed = price * TAX / 10_000;
         assertEq(sm.seatTaxOwed(), owed);
 
@@ -123,7 +123,7 @@ contract SeatsTest is PactBase {
 
     function test_tax_settledBeforeRepricing() public {
         uint256 price = sm.seatPrice();
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
         vm.prank(curator);
         sm.setSeatPrice(1e18);
         assertEq(sm.totalTaxPaid(), 2 * price * TAX / 10_000, "old price taxed for the time it applied");
@@ -132,7 +132,7 @@ contract SeatsTest is PactBase {
     function test_foreclosure_whenBondRunsOut_seatBecomesFree() public {
         vm.prank(curator);
         sm.setSeatPrice(BOND * 10); // 10% of bond per day in tax: bond lasts 10 days
-        vm.warp(block.timestamp + 11 days);
+        vm.warp(vm.getBlockTimestamp() + 11 days);
         assertEq(sm.currentSeatPrice(), 0, "foreclosed");
         assertFalse(sm.depositsOpen(), "holder no longer meets the minimum bond");
 
@@ -146,14 +146,14 @@ contract SeatsTest is PactBase {
 
     function test_slashedHolder_seatIsFree_andBuyerRestoresVault() public {
         _pushOutOfRangeDown();
-        vm.warp(block.timestamp + MAX_OOR + 1);
+        vm.warp(vm.getBlockTimestamp() + MAX_OOR + 1);
         sm.slash(curator);
         assertEq(sm.currentSeatPrice(), 0);
         assertFalse(sm.depositsOpen());
 
         _buy(curator2, 0, 200e18, MIN_BOND);
         assertTrue(sm.depositsOpen(), "a fresh bonded holder reopens deposits");
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator2);
         sm.rebalance(-900, -300);
         assertEq(hook.outOfRangeSince(address(sv)), 0);
@@ -184,7 +184,7 @@ contract SeatsTest is PactBase {
 
         // Rebalancing collects fees separately from principal.
         _swap(true, 10e18, -280);
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
         vm.prank(curator);
         sm.rebalance(-480, 120);
         assertGt(sv.feesEarned0(), f0, "fees from the old range recorded at rebalance");
