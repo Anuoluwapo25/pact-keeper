@@ -109,6 +109,8 @@ contract PactManager is IPactManager, ReentrancyGuard {
     uint256 public constant MAX_SEAT_PRICE = type(uint128).max; // price × tax rate × elapsed time always fits
     uint256 public constant SEAT_BOND_GRACE = 1 days; // a new holder's price stands this long before their first bond
     uint256 public constant ORACLE_MAX_AGE = 2 days; // an older feed answer is treated as unavailable
+    /// @dev PactVault.DeploymentTooLow(uint256).
+    bytes4 internal constant DEPLOYMENT_TOO_LOW = bytes4(keccak256("DeploymentTooLow(uint256)"));
 
     // ------------------------------------------------------------------
     // State
@@ -211,6 +213,9 @@ contract PactManager is IPactManager, ReentrancyGuard {
     /// @notice A curator tried to rebalance while the pool price was too far from the price feed. The attempt counts
     ///         as their action (like a proposal nobody could execute), so they are not slashed for the guard's refusal.
     event RebalanceBlockedByOracle(address indexed curator, int24 tickLower, int24 tickUpper, uint256 deviationBps);
+    /// @notice A curator's valid rebalance couldn't meet the vault's deployment minimum. The attempt counts as their
+    ///         action, so they are not slashed for what the pool can't fund; the position doesn't move.
+    event RebalanceUnfunded(address indexed curator, int24 tickLower, int24 tickUpper);
 
     /// @dev The implementation contract can never be initialized; only clones are.
     constructor() {
@@ -351,7 +356,19 @@ contract PactManager is IPactManager, ReentrancyGuard {
             emit RebalanceBlockedByOracle(msg.sender, tickLower, tickUpper, deviation);
             return;
         }
-        vault.rebalance(tickLower, tickUpper);
+        try vault.rebalance(tickLower, tickUpper) {}
+        catch (bytes memory err) {
+            // A valid range the vault can't fund (its deployment minimum is out of reach: a pool too thin to swap
+            // against, dust, or a price pushed earlier in the block) still counts as the curator's action, like a
+            // refused move above. The position stays put, so the vault's clock and uptime record still show it.
+            if (err.length < 4 || bytes4(err) != DEPLOYMENT_TOO_LOW) {
+                assembly ("memory-safe") {
+                    revert(add(err, 32), mload(err))
+                }
+            }
+            emit RebalanceUnfunded(msg.sender, tickLower, tickUpper);
+            return;
+        }
         registry.recordRebalance(msg.sender);
         emit Rebalanced(msg.sender, type(uint256).max, tickLower, tickUpper);
     }

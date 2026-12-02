@@ -50,7 +50,7 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
 3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
 4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
-5. `forge test`, which runs 265 tests in 21 suites, then [Known limitations](#known-limitations).
+5. `forge test`, which runs 270 tests in 22 suites, then [Known limitations](#known-limitations).
 
 ## The mechanism in 30 seconds
 
@@ -162,10 +162,10 @@ forge test
 FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foundry 1.10)
 ```
 
-`forge test` and the Solar run each execute the same 265 tests in 21 suites, and all of them pass locally.
+`forge test` and the Solar run each execute the same 270 tests in 22 suites, and all of them pass locally.
 
 <details>
-<summary>What the 21 suites cover</summary>
+<summary>What the 22 suites cover</summary>
 
 | Suite | Covers |
 |---|---|
@@ -173,6 +173,7 @@ FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foun
 | `PactVault.DepositWithdraw.t.sol`, `PactVault.Hardening.t.sol` | share math, fees, slippage on deposit and withdraw, fuzzed rounding, no overflow in share pricing, mandate validation |
 | `PactVault.Rebalance.t.sol` | every mandate breach reverts, the vault only obeys its manager |
 | `PactManager.Oracle.t.sol` | the Chainlink price guard: a price pushed and held across blocks is refused, a refused curator attempt still counts as their action, approved proposals can't execute against it, the feed's direction and USDC/WETH decimals in both token orders, a stale, broken or non-positive feed steps aside |
+| `PactVault.ReviewFindings.t.sol` | regressions from the independent review: a dust deposit can't get an honest curator slashed, the deployment minimum must leave room under the cap, an in-block front-run can't turn into a slash |
 | `PactVault.RebalanceSwap.t.sol` | recovery after a full exit swaps and deploys at least the minimum, a hollow recovery reverts, the swap stops at its price limit (measured from the start of the block, so a sandwich can't widen it) and never leaves the new range, the exposure cap keeps a reserve, LP value kept within fee + slippage, fuzzed bounds |
 | `PactVault.OutOfRange.t.sol` | clock start and reset, exclusive upper bound, slash timing |
 | `PactVault.BondSlash.t.sol` | bond delay, minimum-bond floor, slash effects, no double slash, withdrawals with a zero bond, curator can't move LP funds |
@@ -284,10 +285,10 @@ VITE_CHAIN_ID=31337 npm run dev      # force local
 ## Known limitations
 
 - **Not audited.** Built for a hackathon. Don't use real funds.
-- **A rebalance's swap needs liquidity near the price.** The vault swaps against the pool. In a pool where only out-of-range vaults hold liquidity, the swap fills almost nothing, so a vault with a minimum deployed share can't recover until other liquidity arrives, and its curators become slashable. Vaults in such pools should set the minimum to 0. The swap size ignores price impact, so a little of the bought token can stay idle.
+- **A rebalance's swap needs liquidity near the price.** The vault swaps against the pool. In a pool where only out-of-range vaults hold liquidity, or for a dust-sized vault, the swap can't fund the deployment minimum. The curator's valid attempt then counts as their action (it emits `RebalanceUnfunded`), so they aren't slashed for what the pool can't fund, but the position doesn't move and the clock and uptime record keep showing it out of range. The swap size ignores price impact, so a little of the bought token can stay idle. The minimum must leave at least 5% of the exposure cap free.
 - **The deployment minimum is checked when a rebalance executes, not when it is proposed.** A proposal whose range the vault can't fund still restarts its proposer's window until it expires.
 - **The clock reads the pool's own price.** The out-of-range clock has no external price reference: the Chainlink feed guards rebalances, not the clock. Whoever is willing to move the pool price into a vault's range, even briefly, restarts its clock. In a pool with little liquidity outside the vaults that is cheap. Rebalances are protected (the start-of-block check within a block, the Chainlink guard across blocks); the clock is not.
-- **The Chainlink guard treats USDC as USD**, and it steps aside when the feed is unusable (older than 2 days, a non-positive answer, or a reverting call) rather than freezing the vault. A curator refused by the guard has their attempt counted, like a proposal nobody could execute. On a testnet nobody arbitrages the pool toward the real price, so a demo vault's guard can start refusing rebalances once ETH moves more than its limit (10%); a swap through the pool brings it back.
+- **The Chainlink guard treats USDC as USD**, and it steps aside when the feed is unusable (older than 2 days, a non-positive answer, or a reverting call) rather than freezing the vault. A curator refused by the guard has their attempt counted, like a proposal nobody could execute. On a testnet nobody arbitrages the pool toward the real price, so a demo vault's guard can start refusing rebalances once ETH moves more than its limit (10%); a swap through the pool brings it back. Because a refused attempt counts, a curator who can move the pool price away from the feed across a block boundary can keep earning that credit while the vault stays out of range: the same class as the clock limitation above, and closed by the same roadmap item.
 - **The exposure cap applies to rebalances.** A vault's first deposit goes entirely into its starting range; the cap takes effect from the first rebalance.
 - **Each new seat holder starts a fresh window.** A curator can't restart their own clock by selling the seat and buying it back, but a seat passed between different addresses gives each of them a full window.
 - **Slash credits go to the shares that exist when the slash lands.** Deposits close while a curator is slashable, which stops same-transaction sniping, but a depositor who enters just before that moment shares the credit with the LPs who sat through the neglect.
