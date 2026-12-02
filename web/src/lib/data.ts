@@ -24,6 +24,10 @@ export type ManagerConfig = {
   bondIsCurrency0: boolean
   /** Harberger seat tax per day in bps of the seat price; 0 = no seat market. */
   seatTaxBpsPerDay: number
+  /** Chainlink price feed guarding rebalances; the zero address when there is no guard. */
+  priceFeed: Address
+  feedPricesToken1: boolean
+  maxOracleDeviationBps: number
 }
 
 /** The Harberger seat of a single-curator vault. Prices and tax are in the bond token. */
@@ -123,6 +127,8 @@ export type VaultDetail = VaultSummary & {
   maxSwapSlippageBps: number
   minDeployedBps: number
   maxExposureBps: number
+  /** Distance between the pool price and the Chainlink price, in bps; `guarded` is false without a usable feed. */
+  oracle: { guarded: boolean; deviationBps: number }
   maxOutOfRange: number
   lastRebalance: number
   rebalanceCount: number
@@ -306,6 +312,9 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
       reporterBountyBps: cfg.reporterBountyBps,
       bondIsCurrency0: cfg.bondIsCurrency0,
       seatTaxBpsPerDay: cfg.seatTaxBpsPerDay,
+      priceFeed: cfg.priceFeed,
+      feedPricesToken1: cfg.feedPricesToken1,
+      maxOracleDeviationBps: cfg.maxOracleDeviationBps,
     },
     curators,
     depositsOpen,
@@ -363,7 +372,7 @@ export async function readVaultDetail(vault: Address, account?: Address): Promis
   const v = { address: vault, abi: vaultAbi } as const
   const m = { address: record.manager, abi: managerAbi } as const
 
-  const [mandate, summary, minW, maxW, minInt, maxDev, maxOOR, lastReb, rebCount, devBps, idle0, idle1, liq, pCount, cCount, block] =
+  const [mandate, summary, minW, maxW, minInt, maxDev, maxOOR, lastReb, rebCount, devBps, idle0, idle1, liq, pCount, cCount, oracleDev, block] =
     await Promise.all([
       pc.readContract({ ...v, functionName: 'mandate' }),
       readVaultSummary(record),
@@ -380,6 +389,7 @@ export async function readVaultDetail(vault: Address, account?: Address): Promis
       pc.readContract({ ...v, functionName: 'positionLiquidity' }),
       pc.readContract({ ...m, functionName: 'proposalCount' }),
       pc.readContract({ ...m, functionName: 'changeCount' }),
+      pc.readContract({ ...m, functionName: 'oracleDeviationBps' }),
       pc.getBlock(),
     ])
   const now = Number(block.timestamp)
@@ -456,6 +466,7 @@ export async function readVaultDetail(vault: Address, account?: Address): Promis
     maxSwapSlippageBps: Number(mandate.maxSwapSlippageBps),
     minDeployedBps: Number(mandate.minDeployedBps),
     maxExposureBps: Number(mandate.maxExposureBps),
+    oracle: { guarded: oracleDev[0], deviationBps: Number(oracleDev[1]) },
     maxOutOfRange: Number(maxOOR),
     lastRebalance: Number(lastReb),
     rebalanceCount: epoch,

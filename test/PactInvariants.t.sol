@@ -19,6 +19,7 @@ import {PactVault} from "../src/PactVault.sol";
 import {PactManager} from "../src/PactManager.sol";
 import {PactHook} from "../src/PactHook.sol";
 import {PactFactory} from "../src/PactFactory.sol";
+import {MockAggregator} from "./mocks/MockAggregator.sol";
 
 /// @dev Drives LPs, traders, curators, vault owners, reporters, outside LPs and vault creators over four vaults that
 ///      share one pool: Autonomous, Autonomous with a seat market, Approval, and Collaborative 2-of-3. Every target
@@ -126,6 +127,7 @@ contract Handler is Test {
     uint256 public deploymentAboveCap;
     uint256 public swapBeyondLimit;
     uint256 public swappedRebalances;
+    uint256 public movedAgainstOracle;
     mapping(address => uint256) public bondIn;
     mapping(address => uint256) public bondOut;
 
@@ -296,11 +298,14 @@ contract Handler is Test {
         (int24 lo, int24 hi) = _rangeAround(kSeed, wSeed);
         bool suspended = m.curatorInfo(c).suspended;
         (uint160 startOfBlock, uint160 pre) = _prices();
+        bool objects = _guardObjects(m);
+        uint64 count = vaults[i].rebalanceCount();
         vm.prank(c);
         try m.rebalance(lo, hi) {
+            if (objects && vaults[i].rebalanceCount() != count) movedAgainstOracle++;
             _ok();
             if (suspended) actedWhileSuspended++;
-            _checkFunding(vaults[i], startOfBlock, pre);
+            if (vaults[i].rebalanceCount() != count) _checkFunding(vaults[i], startOfBlock, pre); // a refused attempt moves nothing
         } catch {}
     }
 
@@ -348,14 +353,16 @@ contract Handler is Test {
         if (m.proposalCount() == 0) return;
         uint256 id = _pickProposal(m, idSeed, true);
         _prepareRebalance(vaults[i], who);
-        PactManager.Curator memory pc = m.curatorInfo(m.getProposal(id).proposer);
-        (uint256 have, uint256 need) = m.approvalStatus(id);
+        bool proposerGone = _proposerGone(m, id);
+        bool underApproved = _underApproved(m, id);
+        bool objects = _guardObjects(m);
         (uint160 startOfBlock, uint160 pre) = _prices();
         vm.prank(lps[(who >> 8) % lps.length]);
         try m.execute(id) {
+            if (objects) movedAgainstOracle++;
             _ok();
-            if (!pc.active || pc.suspended) actedWhileSuspended++;
-            if (have < need) executedWithoutApprovals++;
+            if (proposerGone) actedWhileSuspended++;
+            if (underApproved) executedWithoutApprovals++;
             _checkFunding(vaults[i], startOfBlock, pre);
         } catch {}
     }
@@ -607,6 +614,22 @@ contract Handler is Test {
     }
 
     // ---------------------------------------------------------------- internals
+
+    function _proposerGone(PactManager m, uint256 id) internal view returns (bool) {
+        PactManager.Curator memory pc = m.curatorInfo(m.getProposal(id).proposer);
+        return !pc.active || pc.suspended;
+    }
+
+    function _underApproved(PactManager m, uint256 id) internal view returns (bool) {
+        (uint256 have, uint256 need) = m.approvalStatus(id);
+        return have < need;
+    }
+
+    /// @dev Whether `m`'s price guard would refuse a rebalance right now.
+    function _guardObjects(PactManager m) internal view returns (bool) {
+        (bool guarded, uint256 dev) = m.oracleDeviationBps();
+        return guarded && dev > m.config().maxOracleDeviationBps;
+    }
 
     function _prices() internal view returns (uint160 startOfBlock, uint160 current) {
         startOfBlock = hook.getStartOfBlockPrice(poolId);
@@ -910,6 +933,7 @@ contract PactInvariantsTest is PactBase {
     address[] cs;
 
     /// @dev A vault in the same pool that the handler never touches: proves isolation.
+    MockAggregator oracle;
     PactVault other;
     PactManager otherManager;
     uint128 otherLiquidity;
@@ -983,6 +1007,10 @@ contract PactInvariantsTest is PactBase {
         PactManager.Config memory collabCfg = _config(PactManager.Mode.Collaborative, 2);
         collabCfg.proposalTtl = 2 days;
         collabCfg.bondIsCurrency0 = false;
+        // The seat-market and Collaborative vaults are guarded by a price feed fixed at the starting 1:1 price.
+        oracle = new MockAggregator(8, 1e8);
+        (seatCfg.priceFeed, seatCfg.maxOracleDeviationBps) = (address(oracle), 300);
+        (collabCfg.priceFeed, collabCfg.maxOracleDeviationBps) = (address(oracle), 300);
 
         vs.push(vault);
         ms.push(pact);
@@ -1437,6 +1465,13 @@ contract PactInvariantsTest is PactBase {
         assertEq(handler.deploymentBelowMin(), 0, "rebalance deployed less than the minimum");
         assertEq(handler.deploymentAboveCap(), 0, "rebalance deployed more than the cap");
         assertEq(handler.swapBeyondLimit(), 0, "rebalance swap moved the price beyond its limit");
+    }
+
+    /// @notice No vault moves its position while its price guard objects (pool price too far from the feed).
+    /// forge-config: default.invariant.runs = 16
+    /// forge-config: default.invariant.depth = 400
+    function invariant_noRebalanceAgainstOracle() public view {
+        assertEq(handler.movedAgainstOracle(), 0, "rebalanced while the price guard objected");
     }
 
     /// @notice Whatever was proposed or approved, a vault's range always satisfies its mandate.

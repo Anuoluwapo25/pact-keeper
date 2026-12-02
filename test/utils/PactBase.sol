@@ -105,7 +105,10 @@ abstract contract PactBase is Test, Deployers {
             slashBps: SLASH_BPS,
             reporterBountyBps: BOUNTY_BPS,
             bondIsCurrency0: true,
-            seatTaxBpsPerDay: 0
+            seatTaxBpsPerDay: 0,
+            priceFeed: address(0),
+            feedPricesToken1: false,
+            maxOracleDeviationBps: 0
         });
     }
 

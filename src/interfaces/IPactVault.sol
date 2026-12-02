@@ -24,6 +24,9 @@ interface IPactVault {
     /// @notice The pool this vault provides liquidity to.
     function poolId() external view returns (PoolId);
 
+    /// @notice The pool key this vault is bound to.
+    function poolKey() external view returns (PoolKey memory);
+
     /// @notice The vault's current position range [tickLower, tickUpper).
     function activeRange() external view returns (int24 tickLower, int24 tickUpper);
 

@@ -86,7 +86,10 @@ contract SlashDemo is Script {
                     slashBps: 5000,
                     reporterBountyBps: 1000,
                     bondIsCurrency0: wethIs0, // bond in WETH
-                    seatTaxBpsPerDay: 0
+                    seatTaxBpsPerDay: 0,
+                    priceFeed: address(0), // no price guard: this demo only pushes the price out and slashes
+                    feedPricesToken1: false,
+                    maxOracleDeviationBps: 0
                 }),
                 curators: curators,
                 name: "Pact Slash Demo",

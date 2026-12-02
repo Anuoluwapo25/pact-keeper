@@ -1,9 +1,9 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { formatUnits, isAddress, parseUnits, type Address } from 'viem'
+import { formatUnits, isAddress, parseUnits, zeroAddress, type Address } from 'viem'
 import { managerAbi, vaultAbi } from '../generated/abis'
 import { readActivity, readVaultDetail, listCurators, MODE_NAME, type CuratorSeat, type Mode, type Proposal, type VaultDetail } from '../lib/data'
 import { useApp, useLoad, useNow } from '../lib/app'
-import { DEPLOYMENT, FAUCET, IS_LOCAL, USDC_FAUCET } from '../lib/config'
+import { CIRCLE_NETWORK, DEPLOYMENT, FAUCET, IS_LOCAL, IS_UNICHAIN, NETWORK_NAME, USDC_FAUCET } from '../lib/config'
 import { routerAbi, sameAddr, sqrtPriceAtTick, tokenAbi } from '../lib/chain'
 import { Link } from '../lib/router'
 import { priceText } from '../lib/market'
@@ -450,6 +450,11 @@ function MandateCard({ v, bondSym }: { v: VaultDetail; bondSym: string }) {
             <Row label="Contain the current price">Always</Row>
             <Row label="Swap to fund the new range">{v.maxSwapSlippageBps === 0 ? 'Never' : `Moving the price at most ${(v.maxSwapSlippageBps / 100).toFixed(2)}%`}</Row>
             <Row label="Put to work">{v.minDeployedBps / 100}–{v.maxExposureBps / 100}% of the vault</Row>
+            <Row label="Chainlink price guard">
+              {v.config.priceFeed === zeroAddress
+                ? 'Off'
+                : <>Within {v.config.maxOracleDeviationBps / 100}% of <AddrLink a={v.config.priceFeed} label="ETH / USD" />{v.oracle.guarded ? ` (now ${(v.oracle.deviationBps / 100).toFixed(1)}%)` : ' (feed unavailable: guard off)'}</>}
+            </Row>
           </dl>
         </div>
         <div>
@@ -612,12 +617,12 @@ function GetStarted({ v }: { v: VaultDetail }) {
   const steps: { title: string; body: ReactNode; action?: ReactNode }[] = [
     {
       title: 'Connect your wallet',
-      body: IS_LOCAL ? 'Use a browser wallet connected to the local anvil chain.' : <>Use MetaMask or Rabby on Sepolia. You need a little test ETH for gas, from a <a href={FAUCET} target="_blank" rel="noreferrer">faucet</a>.</>,
+      body: IS_LOCAL ? 'Use a browser wallet connected to the local anvil chain.' : <>Use MetaMask or Rabby on {NETWORK_NAME}. You need a little test ETH for gas, from a <a href={FAUCET} target="_blank" rel="noreferrer">faucet</a>.</>,
       action: !account ? <button className="btn btn-primary btn-sm" onClick={connect}>Connect wallet</button> : !chainOk && <button className="btn btn-primary btn-sm" onClick={switchNetwork}>Switch network</button>,
     },
     {
       title: `Get test ${v.symbols[0]} and ${v.symbols[1]}`,
-      body: IS_LOCAL ? 'Mint the local mock tokens. Your wallet asks you to confirm two transactions.' : `This pool uses real Sepolia test tokens. You need some of each to deposit.`,
+      body: IS_LOCAL ? 'Mint the local mock tokens. Your wallet asks you to confirm two transactions.' : `This pool uses real ${NETWORK_NAME} test tokens. You need some of each to deposit.`,
       action: <GetTokens v={v} />,
     },
     {
@@ -704,7 +709,7 @@ function GetTokens({ v, compact }: { v: VaultDetail; compact?: boolean }) {
         <div className="tool-row">
           <div>
             <strong>USDC</strong>
-            <p className="fine">Free Sepolia USDC from Circle’s faucet. Choose Ethereum Sepolia.</p>
+            <p className="fine">Free test USDC from Circle’s faucet. Choose {CIRCLE_NETWORK}.</p>
           </div>
           <a className="btn btn-secondary btn-sm" href={USDC_FAUCET} target="_blank" rel="noreferrer">Open faucet</a>
         </div>
@@ -713,7 +718,7 @@ function GetTokens({ v, compact }: { v: VaultDetail; compact?: boolean }) {
         <div className="tool-row">
           <div>
             <strong>WETH</strong>
-            <p className="fine">Wrap test ETH. You need Sepolia ETH, from a <a href={FAUCET} target="_blank" rel="noreferrer">faucet</a>.</p>
+            <p className="fine">Wrap test ETH. You need {NETWORK_NAME} ETH, from a <a href={FAUCET} target="_blank" rel="noreferrer">{IS_UNICHAIN ? 'bridge' : 'faucet'}</a>.</p>
           </div>
           <div className="inline-form">
             <div className="input-suffix wrap-input">
@@ -857,6 +862,16 @@ function CuratorPanel({ v, seat, chainNow }: { v: VaultDetail; seat: CuratorSeat
       : []),
   ]
   const allOk = checks.every((c) => c.ok) && seat.active && !seat.suspended
+  // The Chainlink guard doesn't disable the button: a refused rebalance still counts as the curator's action.
+  const oracleBlocked = v.oracle.guarded && v.oracle.deviationBps > v.config.maxOracleDeviationBps
+  const oracleCheck = v.oracle.guarded
+    ? {
+        ok: !oracleBlocked,
+        text: oracleBlocked
+          ? `Pool price ${(v.oracle.deviationBps / 100).toFixed(1)}% from Chainlink (limit ${v.config.maxOracleDeviationBps / 100}%): ${autonomous ? 'the move is refused, but your attempt counts as your action' : 'it can be proposed, but not executed until the prices agree'}`
+          : `Pool price within ${v.config.maxOracleDeviationBps / 100}% of Chainlink (now ${(v.oracle.deviationBps / 100).toFixed(1)}%)`,
+      }
+    : undefined
   const bondIdx = v.config.bondIsCurrency0 ? 0 : 1
   const bondSym = v.symbols[bondIdx]
   const bondToken = bondIdx === 0 ? v.key.currency0 : v.key.currency1
@@ -896,7 +911,7 @@ function CuratorPanel({ v, seat, chainNow }: { v: VaultDetail; seat: CuratorSeat
             </div>
           ))}
           <button type="button" className="text-btn left" onClick={() => { setDraft(undefined); setTicks(suggest()) }}>Centre on current price</button>
-          <ul className="checks">{checks.map((c) => <Check key={c.text} ok={c.ok}>{c.text}</Check>)}</ul>
+          <ul className="checks">{[...checks, ...(oracleCheck ? [oracleCheck] : [])].map((c) => <Check key={c.text} ok={c.ok}>{c.text}</Check>)}</ul>
           <button
             className="btn btn-primary btn-block"
             disabled={busy || !allOk}
