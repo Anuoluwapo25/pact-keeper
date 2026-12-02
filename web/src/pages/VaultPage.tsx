@@ -448,6 +448,8 @@ function MandateCard({ v, bondSym }: { v: VaultDetail; bondSym: string }) {
             <Row label="Wait between rebalances">{fmtDuration(v.minInterval)}</Row>
             <Row label="Max price move within a block">{(v.maxDevBps / 100).toFixed(2)}%</Row>
             <Row label="Contain the current price">Always</Row>
+            <Row label="Swap to fund the new range">{v.maxSwapSlippageBps === 0 ? 'Never' : `Moving the price at most ${(v.maxSwapSlippageBps / 100).toFixed(2)}%`}</Row>
+            <Row label="Put to work">{v.minDeployedBps / 100}–{v.maxExposureBps / 100}% of the vault</Row>
           </dl>
         </div>
         <div>

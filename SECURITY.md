@@ -1,4 +1,3 @@
-<!-- OWNER-TODO: switch on private vulnerability reporting in this repository's settings before publishing this file; the steps below depend on it. Then delete this line. -->
 # Security policy
 
 Pact is hackathon code. It has not been audited, it runs on testnet only, and it must not hold real funds. There is no bug bounty.

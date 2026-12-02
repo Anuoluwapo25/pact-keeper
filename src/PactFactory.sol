@@ -37,6 +37,9 @@ contract PactFactory {
         uint32 minRebalanceInterval;
         uint16 maxPriceDeviationBps;
         uint32 maxOutOfRangeDuration;
+        uint16 maxSwapSlippageBps; // 0 = the vault never swaps
+        uint16 minDeployedBps; // 0 = no minimum
+        uint16 maxExposureBps; // 10_000 = the whole vault may be deployed
         int24 initialTickLower;
         int24 initialTickUpper;
         PactManager.Config management;
@@ -119,7 +122,10 @@ contract PactFactory {
                 maxWidthTicks: p.maxWidthTicks,
                 minRebalanceInterval: p.minRebalanceInterval,
                 maxPriceDeviationBps: p.maxPriceDeviationBps,
-                maxOutOfRangeDuration: p.maxOutOfRangeDuration
+                maxOutOfRangeDuration: p.maxOutOfRangeDuration,
+                maxSwapSlippageBps: p.maxSwapSlippageBps,
+                minDeployedBps: p.minDeployedBps,
+                maxExposureBps: p.maxExposureBps
             }),
             p.initialTickLower,
             p.initialTickUpper,

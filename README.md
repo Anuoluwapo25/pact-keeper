@@ -49,7 +49,7 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
 3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
 4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
-5. `forge test`, which runs 205 tests in 19 suites, then [Known limitations](#known-limitations).
+5. `forge test`, which runs 250 tests in 20 suites, then [Known limitations](#known-limitations).
 
 ## The mechanism in 30 seconds
 
@@ -90,7 +90,7 @@ Curated liquidity runs on trust. An LP who hands a position to a manager can't v
 On top of that, an LP can:
 
 - **Choose who manages it.** Curators register in an on-chain directory. Their record (rebalances, proposals, approvals, slashes, vaults) is written by the protocol as a side effect of real actions. Names and descriptions are labelled as self-reported. There is no score.
-- **Decide what they can do.** Every vault has an immutable **mandate**: range width limits, a minimum time between rebalances, a maximum price move within a block, and an out-of-range time limit (which must be longer than the rebalance wait, so a curator always has time to act). The vault checks it on every rebalance, at execution time.
+- **Decide what they can do.** Every vault has an immutable **mandate**: range width limits, a minimum time between rebalances, a maximum price move within a block, an out-of-range time limit (which must be longer than the rebalance wait, so a curator always has time to act), and how a rebalance funds its range: how far its own swap may move the price, the minimum share of the vault it must put to work, and the maximum share it may expose. The vault checks it on every rebalance, at execution time, so a manager (human, bot or AI agent) that proposes something outside it simply reverts.
 - **Decide who must agree.** Three management modes:
   - **Autonomous:** one curator rebalances directly.
   - **Approval:** a curator proposes and the vault owner approves.
@@ -137,14 +137,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, the call flows, the trust
 
 ## Deployments
 
-<!-- OWNER-TODO: after the Sepolia redeploy and `npm run sync`, fill in the four addresses from the 11155111 entry of web/src/generated/deployments.json (factory, hook, registry, poolManager), then delete this line and the comment markers.
 | Contract | Sepolia |
 |---|---|
-| PactFactory | [FACTORY_ADDRESS](https://sepolia.etherscan.io/address/FACTORY_ADDRESS) |
-| PactHook | [HOOK_ADDRESS](https://sepolia.etherscan.io/address/HOOK_ADDRESS) |
-| CuratorRegistry | [REGISTRY_ADDRESS](https://sepolia.etherscan.io/address/REGISTRY_ADDRESS) |
-| PoolManager (Uniswap v4) | [POOL_MANAGER_ADDRESS](https://sepolia.etherscan.io/address/POOL_MANAGER_ADDRESS) |
--->
+| PactFactory | [0x8c7E1bA31df9375fb6aE7FFDc7C3930B666d6b77](https://sepolia.etherscan.io/address/0x8c7E1bA31df9375fb6aE7FFDc7C3930B666d6b77) |
+| PactHook | [0xFBbFcc297b5404770dFE9dC1FBf68040095b48c0](https://sepolia.etherscan.io/address/0xFBbFcc297b5404770dFE9dC1FBf68040095b48c0) |
+| CuratorRegistry | [0xA60c902CF2fe78a359f818d033e7ee340789eDc5](https://sepolia.etherscan.io/address/0xA60c902CF2fe78a359f818d033e7ee340789eDc5) |
+| PoolManager (Uniswap v4) | [0xE03A1074c86CFeDd5C142C4F04F1a1536e203543](https://sepolia.etherscan.io/address/0xE03A1074c86CFeDd5C142C4F04F1a1536e203543) |
+
+Demo vaults (WETH/USDC 0.30%, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure): Seat A [0xcCEAbE01…97931](https://sepolia.etherscan.io/address/0xcCEAbE019191076f22526CE96b314128c8B97931), Seat B [0x27d64c16…4757](https://sepolia.etherscan.io/address/0x27d64c16cC4834a9d46229B33D33d0cD50Bd4757), Approval [0xF7DD44bf…33B9](https://sepolia.etherscan.io/address/0xF7DD44bf954CB68ed2160B6060A9f3b143bA33B9), 2-of-3 Collaborative [0x7dCAFcDE…5154](https://sepolia.etherscan.io/address/0x7dCAFcDE7d96Dc2AF780Fb1C2050FFA48B4e5154).
 
 The app reads its addresses from [`web/src/generated/deployments.json`](web/src/generated/deployments.json), which `npm run sync` writes from the last broadcast.
 
@@ -161,16 +161,17 @@ forge test
 FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foundry 1.10)
 ```
 
-`forge test` and the Solar run each execute the same 205 tests in 19 suites, and all of them pass locally.
+`forge test` and the Solar run each execute the same 250 tests in 20 suites, and all of them pass locally.
 
 <details>
-<summary>What the 19 suites cover</summary>
+<summary>What the 20 suites cover</summary>
 
 | Suite | Covers |
 |---|---|
 | `PactHook.t.sol`, `PactHook.Permissions.t.sol` | exact permission set and address bits, registry, multiple vaults per pool up to the cap, per-vault clocks, uptime accounting, open pool (any LP can add and remove), no hook call on removals, callbacks restricted to the PoolManager, dynamic-fee pools rejected |
 | `PactVault.DepositWithdraw.t.sol`, `PactVault.Hardening.t.sol` | share math, fees, slippage on deposit and withdraw, fuzzed rounding, no overflow in share pricing, mandate validation |
 | `PactVault.Rebalance.t.sol` | every mandate breach reverts, the vault only obeys its manager |
+| `PactVault.RebalanceSwap.t.sol` | recovery after a full exit swaps and deploys at least the minimum, a hollow recovery reverts, the swap stops at its price limit (measured from the start of the block, so a sandwich can't widen it) and never leaves the new range, the exposure cap keeps a reserve, LP value kept within fee + slippage, fuzzed bounds |
 | `PactVault.OutOfRange.t.sol` | clock start and reset, exclusive upper bound, slash timing |
 | `PactVault.BondSlash.t.sol` | bond delay, minimum-bond floor, slash effects, no double slash, withdrawals with a zero bond, curator can't move LP funds |
 | `PactVault.Credits.t.sol` | nobody can deposit ahead of a slash or a seat-tax payment and take a share of it in the same transaction |
@@ -180,7 +181,7 @@ FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foun
 | `PactFactory.Prune.t.sol` | pruning unfunded vaults, a pruned vault takes no deposits and still pays out |
 | `PactDecimals.t.sol` | USDC (6 decimals) / WETH (18 decimals) at a realistic price: faucet-sized deposits, WETH bond, rebalance, slash, withdraw |
 | `PactFlow.t.sol` | happy path |
-| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated |
+| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated, every rebalance (with and without swaps) deploys between the mandate's minimum and cap and its swap stays within its price limit |
 
 </details>
 
@@ -278,7 +279,8 @@ VITE_CHAIN_ID=31337 npm run dev      # force local
 ## Known limitations
 
 - **Not audited.** Built for a hackathon. Don't use real funds.
-- **The vault never swaps.** A rebalance redeploys only what the vault's balances can fund in the new range. Once the price has fully left the range the vault holds a single token, so a two-sided range around the new price deploys little or nothing, yet it still counts as back in range for the clock and the uptime record. A minimum deployed share, or a bounded swap inside the rebalance, is the next step.
+- **A rebalance's swap needs liquidity near the price.** The vault swaps against the pool. In a pool where only out-of-range vaults hold liquidity, the swap fills almost nothing, so a vault with a minimum deployed share can't recover until other liquidity arrives, and its curators become slashable. Vaults in such pools should set the minimum to 0. The swap size ignores price impact, so a little of the bought token can stay idle.
+- **The deployment minimum is checked when a rebalance executes, not when it is proposed.** A proposal whose range the vault can't fund still restarts its proposer's window until it expires.
 - **The clock reads the pool's own price.** There is no external price reference ([`IPriceOracle`](src/interfaces/IPriceOracle.sol) is the placeholder). Whoever is willing to move the pool price into a vault's range, even briefly, restarts its clock. In a pool with little liquidity outside the vaults that is cheap. The start-of-block price check only stops a curator from moving the price and rebalancing at it within one block.
 - **Each new seat holder starts a fresh window.** A curator can't restart their own clock by selling the seat and buying it back, but a seat passed between different addresses gives each of them a full window.
 - **Slash credits go to the shares that exist when the slash lands.** Deposits close while a curator is slashable, which stops same-transaction sniping, but a depositor who enters just before that moment shares the credit with the LPs who sat through the neglect.
@@ -295,12 +297,11 @@ VITE_CHAIN_ID=31337 npm run dev      # force local
 
 Next steps, each aimed at one of the [limitations above](#known-limitations). None of them is merged, so the limitations above still describe this code.
 
-1. **The vault never swaps.** Make a rebalance deploy a minimum share of the vault's value. The cost: it rejects ordinary rebalances when the vault's holdings are skewed, and after the price has fully left the range the only range it can fund starts exactly at the price. A bounded swap inside the rebalance, or a one-sided range next to the price, are the alternatives.
-2. **The clock reads the pool's own price.** Judge neglect on the out-of-range seconds that add up over each curator's window, so moving the price into range for a moment no longer clears it. The cost: a curator can become slashable while the vault is back in range. An external price reference behind `IPriceOracle` comes after it.
-3. **Each new seat holder starts a fresh window.** Give a buyer who takes the seat while the vault is out of range a short deadline to rebalance instead of a full window.
-4. **Slash credits go to the shares that exist when the slash lands.** Release a slash credit to the vault's LPs over a period instead of all at once.
-5. **The seat market is for single-curator (Autonomous) vaults.** That entry also asks an LP who withdraws to settle seat tax first. Make `withdraw` settle it, so a leaving LP gets their share without doing so.
-6. **Each pool takes at most 8 vaults.** A refundable deposit per vault slot, so holding a slot with dust costs a locked deposit.
+1. **The clock reads the pool's own price.** Judge neglect on the out-of-range seconds that add up over each curator's window, so moving the price into range for a moment no longer clears it. The cost: a curator can become slashable while the vault is back in range. An external price reference behind `IPriceOracle` comes after it.
+2. **Each new seat holder starts a fresh window.** Give a buyer who takes the seat while the vault is out of range a short deadline to rebalance instead of a full window.
+3. **Slash credits go to the shares that exist when the slash lands.** Release a slash credit to the vault's LPs over a period instead of all at once.
+4. **The seat market is for single-curator (Autonomous) vaults.** That entry also asks an LP who withdraws to settle seat tax first. Make `withdraw` settle it, so a leaving LP gets their share without doing so.
+5. **Each pool takes at most 8 vaults.** A refundable deposit per vault slot, so holding a slot with dust costs a locked deposit.
 
 ## Credits
 

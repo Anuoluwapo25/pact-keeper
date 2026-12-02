@@ -120,6 +120,9 @@ export type VaultDetail = VaultSummary & {
   maxWidth: number
   minInterval: number
   maxDevBps: number
+  maxSwapSlippageBps: number
+  minDeployedBps: number
+  maxExposureBps: number
   maxOutOfRange: number
   lastRebalance: number
   rebalanceCount: number
@@ -360,8 +363,9 @@ export async function readVaultDetail(vault: Address, account?: Address): Promis
   const v = { address: vault, abi: vaultAbi } as const
   const m = { address: record.manager, abi: managerAbi } as const
 
-  const [summary, minW, maxW, minInt, maxDev, maxOOR, lastReb, rebCount, devBps, idle0, idle1, liq, pCount, cCount, block] =
+  const [mandate, summary, minW, maxW, minInt, maxDev, maxOOR, lastReb, rebCount, devBps, idle0, idle1, liq, pCount, cCount, block] =
     await Promise.all([
+      pc.readContract({ ...v, functionName: 'mandate' }),
       readVaultSummary(record),
       pc.readContract({ ...v, functionName: 'minWidthTicks' }),
       pc.readContract({ ...v, functionName: 'maxWidthTicks' }),
@@ -449,6 +453,9 @@ export async function readVaultDetail(vault: Address, account?: Address): Promis
     maxWidth: Number(maxW),
     minInterval: Number(minInt),
     maxDevBps: Number(maxDev),
+    maxSwapSlippageBps: Number(mandate.maxSwapSlippageBps),
+    minDeployedBps: Number(mandate.minDeployedBps),
+    maxExposureBps: Number(mandate.maxExposureBps),
     maxOutOfRange: Number(maxOOR),
     lastRebalance: Number(lastReb),
     rebalanceCount: epoch,

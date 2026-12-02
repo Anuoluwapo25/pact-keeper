@@ -12,6 +12,9 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
+import {PoolModifyLiquidityTest} from "@uniswap/v4-core/src/test/PoolModifyLiquidityTest.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 import {HookMiner} from "@uniswap/v4-periphery/src/utils/HookMiner.sol";
 
 import {PactHook} from "../src/PactHook.sol";
@@ -38,12 +41,13 @@ interface IWETH {
 /// Tokens:
 ///   Sepolia: Circle's USDC (6 decimals) and WETH9 (18 decimals). The broadcaster needs USDC from
 ///            https://faucet.circle.com (default seed: 8 USDC with demo curators, 2 without) and Sepolia ETH (it wraps
-///            what it needs: ~0.11 ETH with demo curators, ~0.04 without, and tops each demo curator wallet up to
-///            CURATOR_GAS, 0.05 ETH, for gas).
+///            what it needs: ~0.10 ETH with demo curators, ~0.04 without, and tops each demo curator wallet up to
+///            DEMO_CURATOR_GAS, default 0.05 ETH, for gas).
 ///   Anvil:   mock tokens with the same symbols and decimals, minted freely.
 ///
 /// Environment (all optional): PACT_USDC, PACT_WETH, PACT_ROUTER, PACT_ETH_PRICE (default 3000),
-///   DEMO_USDC_PER_VAULT (in USDC, default 2 on Sepolia and 10000 locally), DEMO_CURATOR_KEYS
+///   DEMO_USDC_PER_VAULT (in USDC, default 2 on Sepolia and 10000 locally), DEMO_CURATOR_KEYS, DEMO_CURATOR_GAS
+///   (wei each demo curator is topped up to; lower it when gas is cheap, e.g. 10000000000000000 for 0.01 ETH)
 ///
 /// Anvil:   forge script script/DeployPact.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <anvil key>
 ///          (script/local-demo.sh needs the demo curators: DEMO_CURATOR_KEYS=<anvil key 1>,<anvil key 2>, see its header)
@@ -62,6 +66,7 @@ contract DeployPact is Script {
     // ETH each demo curator wallet is topped up to for gas. The Sepolia command's 10x gas multiplier gives a curator's
     // `register` a gas limit of about 2M, and a node only accepts a transaction when the sender's balance covers
     // gas limit × max fee per gas: 0.05 ETH covers a curator's seven transactions up to a max fee of about 15 gwei.
+    // DEMO_CURATOR_GAS overrides it.
     uint256 constant CURATOR_GAS = 0.05 ether;
 
     IPoolManager poolManager;
@@ -146,6 +151,32 @@ contract DeployPact is Script {
         factory.initializePool(key, TickMath.getSqrtPriceAtTick(centre));
 
         registry.register("Pact Labs", "Demo curator run by the Pact team. Tight ranges around the current price.");
+        if (local) _outsideLiquidity();
+    }
+
+    /// @dev Local chain only: an ordinary LP outside Pact, about $1M across ±3000 ticks of the starting price, as a
+    ///      real pool would have. Vault rebalances swap against it; without it, a pool holding only out-of-range
+    ///      vaults has nobody to trade with and the vaults' minimum-deployment rule rejects every recovery.
+    function _outsideLiquidity() internal {
+        PoolModifyLiquidityTest lp = new PoolModifyLiquidityTest(poolManager);
+        usdc.mint(me, 1_000_000e6);
+        weth.mint(me, 1_000_000e6 * 1e12 / ethPrice);
+        usdc.approve(address(lp), type(uint256).max);
+        weth.approve(address(lp), type(uint256).max);
+        int24 lo = centre - 3000;
+        int24 hi = centre + 3000;
+        bool usdcIs0 = address(usdc) < address(weth);
+        (uint256 a0, uint256 a1) = usdcIs0
+            ? (uint256(500_000e6), 500_000e6 * 1e12 / ethPrice)
+            : (500_000e6 * 1e12 / ethPrice, uint256(500_000e6));
+        uint128 liquidity = LiquidityAmounts.getLiquidityForAmounts(
+            TickMath.getSqrtPriceAtTick(centre),
+            TickMath.getSqrtPriceAtTick(lo),
+            TickMath.getSqrtPriceAtTick(hi),
+            a0,
+            a1
+        );
+        lp.modifyLiquidity(key, ModifyLiquidityParams(lo, hi, int256(uint256(liquidity)), bytes32(0)), "");
     }
 
     // ------------------------------------------------------------------ demo vaults
@@ -180,9 +211,10 @@ contract DeployPact is Script {
         address c2 = vm.addr(k2);
 
         // Gas money and bond WETH for the throwaway curator wallets (testnet only).
+        uint256 gasMoney = vm.envOr("DEMO_CURATOR_GAS", CURATOR_GAS);
         vm.startBroadcast();
-        if (c1.balance < CURATOR_GAS) payable(c1).transfer(CURATOR_GAS - c1.balance);
-        if (c2.balance < CURATOR_GAS) payable(c2).transfer(CURATOR_GAS - c2.balance);
+        if (c1.balance < gasMoney) payable(c1).transfer(gasMoney - c1.balance);
+        if (c2.balance < gasMoney) payable(c2).transfer(gasMoney - c2.balance);
         weth.transfer(c1, SEAT_BOND + 2 * BOND); // c1 curates three vaults (one seat)
         weth.transfer(c2, BOND);
         vm.stopBroadcast();
@@ -313,6 +345,9 @@ contract DeployPact is Script {
             minRebalanceInterval: 1 hours,
             maxPriceDeviationBps: 100,
             maxOutOfRangeDuration: 1 days,
+            maxSwapSlippageBps: 200, // a rebalance may swap, moving the price at most 2%
+            minDeployedBps: 8000, // and must put at least 80% of the vault's value to work
+            maxExposureBps: 10_000,
             initialTickLower: centre - HALF_RANGE,
             initialTickUpper: centre + HALF_RANGE,
             management: cfg,

@@ -72,6 +72,9 @@ contract SlashDemo is Script {
                 minRebalanceInterval: 1 minutes,
                 maxPriceDeviationBps: 100,
                 maxOutOfRangeDuration: DEMO_MAX_OUT_OF_RANGE,
+                maxSwapSlippageBps: 200, // a rebalance may swap, moving the price at most 2%
+                minDeployedBps: 8000, // and must put at least 80% of the vault's value to work
+                maxExposureBps: 10_000,
                 initialTickLower: centre - 300,
                 initialTickUpper: centre + 300,
                 management: PactManager.Config({

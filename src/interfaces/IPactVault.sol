@@ -14,6 +14,9 @@ struct Mandate {
     uint32 minRebalanceInterval; // seconds
     uint16 maxPriceDeviationBps; // current price vs start-of-block price
     uint32 maxOutOfRangeDuration; // seconds
+    uint16 maxSwapSlippageBps; // how far a rebalance's own swap may move the pool price; 0 = the vault never swaps
+    uint16 minDeployedBps; // smallest share of the vault's value a rebalance must put into the new position
+    uint16 maxExposureBps; // largest share of the vault's value a rebalance may put into the position
 }
 
 /// @notice The vault functions PactHook and PactManager rely on.
