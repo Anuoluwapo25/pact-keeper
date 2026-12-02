@@ -23,6 +23,8 @@ import {PactManager} from "../src/PactManager.sol";
 import {PactFactory} from "../src/PactFactory.sol";
 import {CuratorRegistry} from "../src/CuratorRegistry.sol";
 import {DemoMarket} from "./lib/DemoMarket.sol";
+import {MockPriceFeed} from "./lib/MockPriceFeed.sol";
+import {IAggregatorV3} from "../src/interfaces/IAggregatorV3.sol";
 
 interface IWETH {
     function deposit() external payable;
@@ -57,6 +59,11 @@ contract DeployPact is Script {
     address constant SEPOLIA_USDC = 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238;
     address constant SEPOLIA_WETH = 0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14;
     address constant SEPOLIA_ROUTER = 0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe;
+    address constant SEPOLIA_ETH_USD = 0x694AA1769357215DE4FAC081bf1f309aDC325306; // Chainlink ETH / USD
+    address constant UNICHAIN_SEPOLIA_USDC = 0x31d0220469e10c4E71834a79b1f276d740d3768F;
+    address constant UNICHAIN_SEPOLIA_WETH = 0x4200000000000000000000000000000000000006;
+    address constant UNICHAIN_SEPOLIA_ETH_USD = 0xd9c93081210dFc33326B2af4C2c11848095E6a9a; // Chainlink ETH / USD
+    uint16 constant ORACLE_DEVIATION_BPS = 1000; // demo vaults refuse rebalances 10% or more off the Chainlink price
     int24 constant SPACING = 60;
     int24 constant HALF_RANGE = 300; // initial vault range: centre ± 300 ticks (about ±3%)
     uint256 constant BOND = 0.005 ether; // WETH per curator (the mandate's minimum)
@@ -80,12 +87,13 @@ contract DeployPact is Script {
     int24 centre;
     uint256 ethPrice;
     uint256 usdcPerVault;
+    address priceFeed; // Chainlink ETH / USD (a mock locally)
     bool local;
     address me;
 
     function run() external {
         local = block.chainid == 31337;
-        ethPrice = vm.envOr("PACT_ETH_PRICE", uint256(3000));
+        ethPrice = vm.envOr("PACT_ETH_PRICE", uint256(0)); // 0: start the pool at the Chainlink price
         usdcPerVault = vm.envOr("DEMO_USDC_PER_VAULT", local ? uint256(10_000) : uint256(2)) * 1e6;
 
         vm.startBroadcast();
@@ -106,6 +114,8 @@ contract DeployPact is Script {
         console.log("PactFactory       ", address(factory));
         console.log("PactManager impl  ", factory.managerImplementation());
         console.log("PactHook          ", address(hook));
+        console.log("Chainlink ETH/USD ", priceFeed);
+        console.log("Pool start price  ", ethPrice);
         console.log("Pool centre tick  ", vm.toString(centre));
         console.log("Autonomous vault  ", autoVault);
         console.log("  manager         ", autoManager);
@@ -122,13 +132,20 @@ contract DeployPact is Script {
             weth = new MockERC20("Wrapped Ether", "WETH", 18);
             usdc.mint(me, 10_000_000e6);
             weth.mint(me, 10_000e18);
+            if (ethPrice == 0) ethPrice = 3000;
+            priceFeed = address(new MockPriceFeed(8, int256(ethPrice * 1e8)));
         } else {
             poolManager = IPoolManager(AddressConstants.getPoolManagerAddress(block.chainid));
             require(address(poolManager).code.length > 0, "no PoolManager on this chain");
-            router = PoolSwapTest(vm.envOr("PACT_ROUTER", SEPOLIA_ROUTER));
-            usdc = MockERC20(vm.envOr("PACT_USDC", SEPOLIA_USDC));
-            weth = MockERC20(vm.envOr("PACT_WETH", SEPOLIA_WETH));
+            bool unichain = block.chainid == 1301;
+            require(unichain || block.chainid == 11155111, "set up for Sepolia and Unichain Sepolia");
+            address r = vm.envOr("PACT_ROUTER", unichain ? address(0) : SEPOLIA_ROUTER);
+            router = r == address(0) ? new PoolSwapTest(poolManager) : PoolSwapTest(r);
+            usdc = MockERC20(vm.envOr("PACT_USDC", unichain ? UNICHAIN_SEPOLIA_USDC : SEPOLIA_USDC));
+            weth = MockERC20(vm.envOr("PACT_WETH", unichain ? UNICHAIN_SEPOLIA_WETH : SEPOLIA_WETH));
             require(usdc.decimals() == 6 && weth.decimals() == 18, "unexpected token decimals");
+            priceFeed = vm.envOr("PACT_PRICE_FEED", unichain ? UNICHAIN_SEPOLIA_ETH_USD : SEPOLIA_ETH_USD);
+            if (ethPrice == 0) ethPrice = _feedPrice();
         }
     }
 
@@ -329,8 +346,20 @@ contract DeployPact is Script {
             slashBps: 5000,
             reporterBountyBps: 1000,
             bondIsCurrency0: address(weth) < address(usdc),
-            seatTaxBpsPerDay: 0
+            seatTaxBpsPerDay: 0,
+            priceFeed: priceFeed,
+            feedPricesToken1: address(usdc) < address(weth), // ETH / USD prices WETH, which is currency1 here
+            maxOracleDeviationBps: priceFeed == address(0) ? 0 : ORACLE_DEVIATION_BPS
         });
+    }
+
+    /// @dev The feed's ETH price in whole dollars, rounded (3000 without a feed).
+    function _feedPrice() internal view returns (uint256) {
+        if (priceFeed == address(0)) return 3000;
+        (, int256 answer,,,) = IAggregatorV3(priceFeed).latestRoundData();
+        require(answer > 0, "price feed has no answer");
+        uint256 unit = 10 ** IAggregatorV3(priceFeed).decimals();
+        return (uint256(answer) + unit / 2) / unit;
     }
 
     function _params(PactManager.Config memory cfg, address[] memory curators, string memory name, string memory sym)

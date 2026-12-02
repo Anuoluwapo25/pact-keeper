@@ -4,12 +4,17 @@ pragma solidity ^0.8.26;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 
 import {IPactVault} from "./interfaces/IPactVault.sol";
 import {IPactHook} from "./interfaces/IPactHook.sol";
 import {IPactManager} from "./interfaces/IPactManager.sol";
 import {ICuratorRegistry} from "./interfaces/ICuratorRegistry.sol";
+import {IAggregatorV3} from "./interfaces/IAggregatorV3.sol";
 
 /// @title PactManager
 /// @notice Decides *who* may move one PactVault's position, and holds its curators' bonds.
@@ -60,6 +65,9 @@ contract PactManager is IPactManager, ReentrancyGuard {
         uint16 reporterBountyBps; // share of the slash paid to the reporter
         bool bondIsCurrency0; // bond token: the pool's currency0 or currency1
         uint16 seatTaxBpsPerDay; // Autonomous only: Harberger seat tax per day on the seat price (0 = no seat market)
+        address priceFeed; // Chainlink price feed guarding rebalances (address(0) = no guard)
+        bool feedPricesToken1; // true: the feed prices currency1 in currency0 (ETH/USD with WETH as currency1)
+        uint16 maxOracleDeviationBps; // largest allowed distance between the pool price and the feed's
     }
 
     struct Curator {
@@ -100,6 +108,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     uint256 public constant INITIAL_SEAT_PRICE_MULTIPLE = 20; // a new seat starts at 20 × minBond
     uint256 public constant MAX_SEAT_PRICE = type(uint128).max; // price × tax rate × elapsed time always fits
     uint256 public constant SEAT_BOND_GRACE = 1 days; // a new holder's price stands this long before their first bond
+    uint256 public constant ORACLE_MAX_AGE = 2 days; // an older feed answer is treated as unavailable
 
     // ------------------------------------------------------------------
     // State
@@ -122,6 +131,10 @@ contract PactManager is IPactManager, ReentrancyGuard {
     address internal _liableFormer;
     /// @dev When each curator's current tenure began. `activatedAt` can be earlier (see `_addCurator`).
     mapping(address => uint64) internal _joinedAt;
+    /// @dev Decimals of currency0, currency1 and the price feed, read once at initialization (feed vaults only).
+    uint8 internal _dec0;
+    uint8 internal _dec1;
+    uint8 internal _feedDec;
     mapping(address => Curator) internal _curators;
 
     Proposal[] internal _proposals;
@@ -175,6 +188,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     error NotSeatHolder();
     error AlreadySeatHolder();
     error SeatPriceAboveMax();
+    error PriceFarFromOracle(uint256 deviationBps);
 
     event Initialized(address indexed vault, address indexed owner, Mode mode, uint8 threshold);
     event CuratorAdded(address indexed curator);
@@ -194,6 +208,9 @@ contract PactManager is IPactManager, ReentrancyGuard {
     event SeatPriceSet(address indexed holder, uint256 price);
     event SeatBought(address indexed from, address indexed to, uint256 pricePaid, uint256 newPrice);
     event SeatTaxPaid(address indexed holder, uint256 amount);
+    /// @notice A curator tried to rebalance while the pool price was too far from the price feed. The attempt counts
+    ///         as their action (like a proposal nobody could execute), so they are not slashed for the guard's refusal.
+    event RebalanceBlockedByOracle(address indexed curator, int24 tickLower, int24 tickUpper, uint256 deviationBps);
 
     /// @dev The implementation contract can never be initialized; only clones are.
     constructor() {
@@ -231,6 +248,13 @@ contract PactManager is IPactManager, ReentrancyGuard {
         bondToken = bondToken_;
         owner = owner_;
         _config = cfg;
+        if (cfg.priceFeed != address(0)) {
+            PoolKey memory k = vault_.poolKey();
+            _dec0 = IERC20Metadata(Currency.unwrap(k.currency0)).decimals();
+            _dec1 = IERC20Metadata(Currency.unwrap(k.currency1)).decimals();
+            _feedDec = IAggregatorV3(cfg.priceFeed).decimals();
+            if (_dec0 > 36 || _dec1 > 36 || _feedDec > 36) revert InvalidConfig();
+        }
 
         for (uint256 i; i < curators.length; ++i) {
             _addCurator(curators[i]);
@@ -248,6 +272,9 @@ contract PactManager is IPactManager, ReentrancyGuard {
             revert InvalidConfig();
         }
         if (cfg.seatTaxBpsPerDay > MAX_SEAT_TAX_BPS_PER_DAY) revert InvalidConfig();
+        if (cfg.priceFeed != address(0) && (cfg.maxOracleDeviationBps == 0 || cfg.maxOracleDeviationBps > BPS)) {
+            revert InvalidConfig();
+        }
         if (cfg.mode == Mode.Autonomous) {
             if (curatorCount != 1 || cfg.threshold != 0) revert InvalidConfig();
         } else {
@@ -317,6 +344,13 @@ contract PactManager is IPactManager, ReentrancyGuard {
         if (_config.mode != Mode.Autonomous) revert WrongMode();
         _requireActingCurator(msg.sender);
         _curators[msg.sender].lastActionAt = uint64(block.timestamp);
+        (bool guarded, uint256 deviation) = oracleDeviationBps();
+        if (guarded && deviation > _config.maxOracleDeviationBps) {
+            // The price guard refuses the move. A valid attempt still counts as the curator's action.
+            vault.checkRange(tickLower, tickUpper);
+            emit RebalanceBlockedByOracle(msg.sender, tickLower, tickUpper, deviation);
+            return;
+        }
         vault.rebalance(tickLower, tickUpper);
         registry.recordRebalance(msg.sender);
         emit Rebalanced(msg.sender, type(uint256).max, tickLower, tickUpper);
@@ -400,6 +434,8 @@ contract PactManager is IPactManager, ReentrancyGuard {
         (uint256 have, uint256 need) = approvalStatus(id);
         if (have < need) revert NotEnoughApprovals();
 
+        (bool guarded, uint256 deviation) = oracleDeviationBps();
+        if (guarded && deviation > _config.maxOracleDeviationBps) revert PriceFarFromOracle(deviation);
         p.status = Status.Executed;
         vault.rebalance(p.tickLower, p.tickUpper);
         registry.recordRebalance(p.proposer);
@@ -742,6 +778,34 @@ contract PactManager is IPactManager, ReentrancyGuard {
 
     function config() external view returns (Config memory) {
         return _config;
+    }
+
+    /// @notice How far the pool's start-of-block price is from the Chainlink feed's price, in bps of price.
+    ///         `guarded` is false when the vault has no feed, or the feed is unusable (reverts, answers 0 or less,
+    ///         or is older than `ORACLE_MAX_AGE`): the guard then steps aside instead of freezing the vault.
+    /// @dev The start-of-block price is used because a rebalance must also be within `maxPriceDeviationBps` of it,
+    ///      so together the two checks bound manipulation both across blocks and within one.
+    function oracleDeviationBps() public view returns (bool guarded, uint256 deviationBps) {
+        address feed = _config.priceFeed;
+        if (feed == address(0)) return (false, 0);
+        int256 answer;
+        uint256 updatedAt;
+        try IAggregatorV3(feed).latestRoundData() returns (uint80, int256 a, uint256, uint256 u, uint80) {
+            (answer, updatedAt) = (a, u);
+        } catch {
+            return (false, 0);
+        }
+        if (answer <= 0 || updatedAt + ORACLE_MAX_AGE < block.timestamp) return (false, 0);
+
+        // Both prices as raw currency1 per raw currency0, in Q96.
+        uint256 sqrtP = hook.getStartOfBlockPrice(vault.poolId());
+        uint256 pool = FullMath.mulDiv(sqrtP, sqrtP, 1 << 96);
+        uint256 oracle = _config.feedPricesToken1
+            ? FullMath.mulDiv(10 ** (uint256(_feedDec) + _dec1), 1 << 96, uint256(answer) * 10 ** _dec0)
+            : FullMath.mulDiv(uint256(answer) * 10 ** _dec1, 1 << 96, 10 ** (uint256(_feedDec) + _dec0));
+        if (oracle == 0) return (false, 0);
+        uint256 diff = pool > oracle ? pool - oracle : oracle - pool;
+        return (true, FullMath.mulDiv(diff, BPS, oracle));
     }
 
     function mode() external view returns (Mode) {

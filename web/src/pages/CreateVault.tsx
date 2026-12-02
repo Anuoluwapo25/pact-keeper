@@ -3,7 +3,7 @@ import type { Address, Hex } from 'viem'
 import { factoryAbi } from '../generated/abis'
 import { listCurators, listVaults, MODE_NAME, type Mode, type PoolKey } from '../lib/data'
 import { useApp, useLoad } from '../lib/app'
-import { DEPLOYMENT } from '../lib/config'
+import { CHAIN_ID, DEPLOYMENT, ETH_USD_FEED } from '../lib/config'
 import { publicClient, readSlot0, sameAddr } from '../lib/chain'
 import { navigate, Link } from '../lib/router'
 import { PageHead } from '../components/Shell'
@@ -83,6 +83,8 @@ export default function CreateVault() {
   const [slipBps, setSlipBps] = useState(200)
   const [minDepPct, setMinDepPct] = useState(80)
   const [expPct, setExpPct] = useState(100)
+  const [oracleOn, setOracleOn] = useState(true)
+  const [oraclePct, setOraclePct] = useState(10)
   const applyPreset = (p: keyof typeof PRESETS) => {
     const x = PRESETS[p]
     setPreset(p)
@@ -132,6 +134,7 @@ export default function CreateVault() {
     { ok: slipBps >= 0 && slipBps <= 10000, text: 'Swap price limit between 0% (never swap) and 100%' },
     { ok: expPct > 0 && expPct <= 100, text: 'Maximum exposure above 0% and at most 100%' },
     { ok: minDepPct >= 0 && minDepPct <= expPct, text: 'Minimum deployed is not above the maximum exposure' },
+    { ok: !oracleOn || (oraclePct > 0 && oraclePct <= 100), text: 'Chainlink distance limit above 0% and at most 100%' },
   ]
   const mgmtChecks = [
     { ok: mode !== 0 || picked.length === 1, text: 'Autonomous: exactly one curator' },
@@ -168,6 +171,10 @@ export default function CreateVault() {
     : `Fix ${failing} rule${failing === 1 ? '' : 's'} above to continue.`
 
   const [sym0, sym1] = pair?.symbols ?? ['', '']
+  // Chainlink ETH / USD guard: offered for WETH/USDC pools on networks with a feed.
+  const ethFeed = ETH_USD_FEED[CHAIN_ID] as Address | undefined
+  const ethUsdPair = (sym0 === 'WETH' && sym1 === 'USDC') || (sym0 === 'USDC' && sym1 === 'WETH')
+  const guardOn = !!ethFeed && ethUsdPair && oracleOn
   const name = `Pact ${MODE_NAME[mode]} ${market?.base ?? sym0}/${market?.quote ?? sym1}`
 
   async function create() {
@@ -204,6 +211,9 @@ export default function CreateVault() {
             reporterBountyBps: bountyPct * 100,
             bondIsCurrency0: bond0,
             seatTaxBpsPerDay: seatBps,
+            priceFeed: guardOn ? ethFeed! : '0x0000000000000000000000000000000000000000',
+            feedPricesToken1: sym1 === 'WETH', // ETH / USD prices WETH
+            maxOracleDeviationBps: guardOn ? Math.round(oraclePct * 100) : 0,
           },
           curators: picked,
           name,
@@ -301,6 +311,15 @@ export default function CreateVault() {
                 <NumField label="Max price move of a rebalance swap" suffix="bps" value={slipBps} onChange={(n) => { setSlipBps(n); setPreset('custom') }} hint={slipBps === 0 ? 'The vault never swaps' : `${(slipBps / 100).toFixed(2)}%, plus the pool fee. Lets a rebalance buy the token its new range needs.`} />
                 <NumField label="Minimum deployed" suffix="%" value={minDepPct} onChange={(n) => { setMinDepPct(n); setPreset('custom') }} hint="A rebalance must put at least this much of the vault to work, so a manager can't look active while the money sits idle" />
                 <NumField label="Maximum exposure" suffix="%" value={expPct} onChange={(n) => { setExpPct(n); setPreset('custom') }} hint="A rebalance may put at most this much of the vault into the position; the rest stays as a reserve" />
+                {ethFeed && ethUsdPair && (
+                  <div className="field">
+                    <label className="check-row">
+                      <input type="checkbox" checked={oracleOn} onChange={(e) => setOracleOn(e.target.checked)} />
+                      <span>Chainlink price guard</span>
+                    </label>
+                    {oracleOn && <NumField label="Max distance from Chainlink ETH / USD" suffix="%" value={oraclePct} step={0.5} onChange={setOraclePct} hint="A rebalance is refused while the pool price is further than this from Chainlink's, so a pool price pushed over several blocks can't steer it" />}
+                  </div>
+                )}
               </div>
               <ul className="checks">{ruleChecks.map((c) => <Check key={c.text} ok={c.ok}>{c.text}</Check>)}</ul>
               {market && <p className="fine">Starting range: {fmtPrice(market.range(initLower, initUpper)[0])} – {fmtPrice(market.range(initLower, initUpper)[1])} {market.quote} per {market.base}, centred on the current price.</p>}
@@ -414,6 +433,7 @@ export default function CreateVault() {
                   <span>Range {minW}–{maxW} ticks · rebalance at most every {fmtDuration(intervalH * 3600)}</span>
                   <span>Price-move limit {(devBps / 100).toFixed(2)}% · out-of-range limit {fmtDuration(oorH * 3600)}</span>
                   <span>{slipBps === 0 ? 'Never swaps' : `Swaps move the price at most ${(slipBps / 100).toFixed(2)}%`} · deploys {minDepPct}–{expPct}% of the vault</span>
+                  <span>{guardOn ? `Chainlink price guard: within ${oraclePct}% of ETH / USD` : 'No Chainlink price guard'}</span>
                 </Review>
                 <Review title="Management">
                   <span>{MODE_NAME[mode]}{seatBps ? `, open seat with ${taxPct}% daily tax to LPs` : ''}{mode === 2 ? `, ${threshold} approval${threshold === 1 ? '' : 's'} from other curators` : mode === 1 ? ', you approve every move' : ''}</span>

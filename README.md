@@ -50,7 +50,7 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
 3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
 4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
-5. `forge test`, which runs 250 tests in 20 suites, then [Known limitations](#known-limitations).
+5. `forge test`, which runs 265 tests in 21 suites, then [Known limitations](#known-limitations).
 
 ## The mechanism in 30 seconds
 
@@ -91,7 +91,7 @@ Curated liquidity runs on trust. An LP who hands a position to a manager can't v
 On top of that, an LP can:
 
 - **Choose who manages it.** Curators register in an on-chain directory. Their record (rebalances, proposals, approvals, slashes, vaults) is written by the protocol as a side effect of real actions. Names and descriptions are labelled as self-reported. There is no score.
-- **Decide what they can do.** Every vault has an immutable **mandate**: range width limits, a minimum time between rebalances, a maximum price move within a block, an out-of-range time limit (which must be longer than the rebalance wait, so a curator always has time to act), and how a rebalance funds its range: how far its own swap may move the price, the minimum share of the vault it must put to work, and the maximum share it may expose. The vault checks it on every rebalance, at execution time, so a manager (human, bot or AI agent) that proposes something outside it simply reverts.
+- **Decide what they can do.** Every vault has an immutable **mandate**: range width limits, a minimum time between rebalances, a maximum price move within a block, an out-of-range time limit (which must be longer than the rebalance wait, so a curator always has time to act), and how a rebalance funds its range: how far its own swap may move the price, the minimum share of the vault it must put to work, and the maximum share it may expose. The vault checks it on every rebalance, at execution time, so a manager (human, bot or AI agent) that proposes something outside it simply reverts. Optionally, a **Chainlink price guard** refuses any rebalance while the pool price is too far from a Chainlink feed, so a pool price pushed over several blocks can't steer the vault.
 - **Decide who must agree.** Three management modes:
   - **Autonomous:** one curator rebalances directly.
   - **Approval:** a curator proposes and the vault owner approves.
@@ -118,7 +118,7 @@ The three pieces reinforce each other. The seat price a curator declares sets bo
 |---|---|
 | [`PactHook`](src/PactHook.sol) | The v4 hook. Pact pools are **open** to every LP; the hook keeps each registered vault's liquidity inside its mandate. Up to 8 vaults per pool, each with its own position. Keeps an out-of-range clock and an **uptime record per vault**, updated on swaps without calling any vault. |
 | [`PactVault`](src/PactVault.sol) | ERC20 share vault holding one position. `deposit(amount0Max, amount1Max, minShares)` and `withdraw(shares, amount0Min, amount1Min)` are slippage-protected. `rebalance` can only be called by the vault's manager and checks every mandate rule. Records every fee earned (`collectFees()` is callable by anyone). Receives slashed bonds and seat tax as LP assets. |
-| [`PactManager`](src/PactManager.sol) | One clone per vault. Holds the management mode, the curators, per-curator bonds (7-day withdrawal delay), proposals (expiry, replay protection, one live proposal per curator), approvals, curator changes after an owner-chosen notice period, mode-aware slashing, and the **Harberger seat market** (`buySeat`, `setSeatPrice`, `settleSeatTax`). |
+| [`PactManager`](src/PactManager.sol) | One clone per vault. Holds the management mode, the curators, per-curator bonds (7-day withdrawal delay), proposals (expiry, replay protection, one live proposal per curator), approvals, curator changes after an owner-chosen notice period, mode-aware slashing, the **Harberger seat market** (`buySeat`, `setSeatPrice`, `settleSeatTax`), and the optional **Chainlink price guard** (`oracleDeviationBps`): a rebalance only executes while the pool price is within the vault's limit of a Chainlink feed. |
 | [`CuratorRegistry`](src/CuratorRegistry.sol) | Self-reported profiles, plus on-chain counts that only factory-created managers can write. |
 | [`PactFactory`](src/PactFactory.sol) | Anyone can create a vault (they become its owner) with their own mandate, mode and curators in one transaction. Creates Pact pools (static LP fee only) and prunes vaults that never received a deposit. |
 
@@ -162,16 +162,17 @@ forge test
 FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foundry 1.10)
 ```
 
-`forge test` and the Solar run each execute the same 250 tests in 20 suites, and all of them pass locally.
+`forge test` and the Solar run each execute the same 265 tests in 21 suites, and all of them pass locally.
 
 <details>
-<summary>What the 20 suites cover</summary>
+<summary>What the 21 suites cover</summary>
 
 | Suite | Covers |
 |---|---|
 | `PactHook.t.sol`, `PactHook.Permissions.t.sol` | exact permission set and address bits, registry, multiple vaults per pool up to the cap, per-vault clocks, uptime accounting, open pool (any LP can add and remove), no hook call on removals, callbacks restricted to the PoolManager, dynamic-fee pools rejected |
 | `PactVault.DepositWithdraw.t.sol`, `PactVault.Hardening.t.sol` | share math, fees, slippage on deposit and withdraw, fuzzed rounding, no overflow in share pricing, mandate validation |
 | `PactVault.Rebalance.t.sol` | every mandate breach reverts, the vault only obeys its manager |
+| `PactManager.Oracle.t.sol` | the Chainlink price guard: a price pushed and held across blocks is refused, a refused curator attempt still counts as their action, approved proposals can't execute against it, the feed's direction and USDC/WETH decimals in both token orders, a stale, broken or non-positive feed steps aside |
 | `PactVault.RebalanceSwap.t.sol` | recovery after a full exit swaps and deploys at least the minimum, a hollow recovery reverts, the swap stops at its price limit (measured from the start of the block, so a sandwich can't widen it) and never leaves the new range, the exposure cap keeps a reserve, LP value kept within fee + slippage, fuzzed bounds |
 | `PactVault.OutOfRange.t.sol` | clock start and reset, exclusive upper bound, slash timing |
 | `PactVault.BondSlash.t.sol` | bond delay, minimum-bond floor, slash effects, no double slash, withdrawals with a zero bond, curator can't move LP funds |
@@ -182,7 +183,7 @@ FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foun
 | `PactFactory.Prune.t.sol` | pruning unfunded vaults, a pruned vault takes no deposits and still pays out |
 | `PactDecimals.t.sol` | USDC (6 decimals) / WETH (18 decimals) at a realistic price: faucet-sized deposits, WETH bond, rebalance, slash, withdraw |
 | `PactFlow.t.sol` | happy path |
-| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated, every rebalance (with and without swaps) deploys between the mandate's minimum and cap and its swap stays within its price limit |
+| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated, every rebalance (with and without swaps) deploys between the mandate's minimum and cap and its swap stays within its price limit, no vault rebalances while its Chainlink guard objects |
 
 </details>
 
@@ -199,12 +200,13 @@ Tests read the clock with `vm.getBlockTimestamp()` and `vm.getBlockNumber()`, ne
 The local deploy and the demo story are under [About 10 minutes: run the local demo](#about-10-minutes-run-the-local-demo).
 
 <details>
-<summary>Deploy to Sepolia</summary>
+<summary>Deploy to Sepolia or Unichain Sepolia</summary>
 
-| Network | Tokens |
-|---|---|
-| Sepolia | Circle's USDC (6 decimals) and WETH9 (18 decimals): `SEPOLIA_USDC` and `SEPOLIA_WETH` in [`script/DeployPact.s.sol`](script/DeployPact.s.sol) |
-| Anvil | Mock `USDC` (6 decimals) and `WETH` (18 decimals), minted freely |
+| Network | Tokens | Chainlink ETH / USD |
+|---|---|---|
+| Sepolia | Circle's USDC (6 decimals) and WETH9 (18 decimals): `SEPOLIA_USDC` and `SEPOLIA_WETH` in [`script/DeployPact.s.sol`](script/DeployPact.s.sol) | `0x694AA1769357215DE4FAC081bf1f309aDC325306` |
+| Unichain Sepolia | Circle's USDC and the WETH predeploy: `UNICHAIN_SEPOLIA_USDC` and `UNICHAIN_SEPOLIA_WETH`. The script deploys its own swap router there | `0xd9c93081210dFc33326B2af4C2c11848095E6a9a` |
+| Anvil | Mock `USDC` (6 decimals) and `WETH` (18 decimals), minted freely | A mock feed at the starting price |
 
 **Before deploying to Sepolia**, the deployer wallet needs:
 - Sepolia USDC from [faucet.circle.com](https://faucet.circle.com): 2 USDC for one vault, or 8 with the demo curators.
@@ -217,7 +219,9 @@ forge script script/DeployPact.s.sol --rpc-url $SEPOLIA_RPC_URL --account pact-d
   --gas-estimate-multiplier 1000
 ```
 
-Optional settings: `PACT_ETH_PRICE` (starting price, default 3000), `DEMO_USDC_PER_VAULT` (default 2 on Sepolia, 10000 locally), `DEMO_CURATOR_KEYS`, and `PACT_USDC`, `PACT_WETH`, `PACT_ROUTER` to use other addresses.
+The pool starts at the Chainlink ETH / USD price, and every demo vault is guarded by that feed (rebalances refused 10% or more away from it). For Unichain Sepolia, use the same command with a Unichain Sepolia RPC (`https://sepolia.unichain.org`); the deployer needs ETH there (bridge it from Sepolia) and Unichain Sepolia USDC from Circle's faucet. The web app follows `VITE_CHAIN_ID` (`1301` for Unichain Sepolia).
+
+Optional settings: `PACT_ETH_PRICE` (starting price, default: the Chainlink price, 3000 locally), `PACT_PRICE_FEED`, `DEMO_CURATOR_GAS`, `DEMO_USDC_PER_VAULT` (default 2 on Sepolia, 10000 locally), `DEMO_CURATOR_KEYS`, and `PACT_USDC`, `PACT_WETH`, `PACT_ROUTER` to use other addresses.
 
 [`script/DemoActivity.s.sol`](script/DemoActivity.s.sol) generates trading activity on any network.
 
@@ -282,7 +286,9 @@ VITE_CHAIN_ID=31337 npm run dev      # force local
 - **Not audited.** Built for a hackathon. Don't use real funds.
 - **A rebalance's swap needs liquidity near the price.** The vault swaps against the pool. In a pool where only out-of-range vaults hold liquidity, the swap fills almost nothing, so a vault with a minimum deployed share can't recover until other liquidity arrives, and its curators become slashable. Vaults in such pools should set the minimum to 0. The swap size ignores price impact, so a little of the bought token can stay idle.
 - **The deployment minimum is checked when a rebalance executes, not when it is proposed.** A proposal whose range the vault can't fund still restarts its proposer's window until it expires.
-- **The clock reads the pool's own price.** There is no external price reference ([`IPriceOracle`](src/interfaces/IPriceOracle.sol) is the placeholder). Whoever is willing to move the pool price into a vault's range, even briefly, restarts its clock. In a pool with little liquidity outside the vaults that is cheap. The start-of-block price check only stops a curator from moving the price and rebalancing at it within one block.
+- **The clock reads the pool's own price.** The out-of-range clock has no external price reference: the Chainlink feed guards rebalances, not the clock. Whoever is willing to move the pool price into a vault's range, even briefly, restarts its clock. In a pool with little liquidity outside the vaults that is cheap. Rebalances are protected (the start-of-block check within a block, the Chainlink guard across blocks); the clock is not.
+- **The Chainlink guard treats USDC as USD**, and it steps aside when the feed is unusable (older than 2 days, a non-positive answer, or a reverting call) rather than freezing the vault. A curator refused by the guard has their attempt counted, like a proposal nobody could execute. On a testnet nobody arbitrages the pool toward the real price, so a demo vault's guard can start refusing rebalances once ETH moves more than its limit (10%); a swap through the pool brings it back.
+- **The exposure cap applies to rebalances.** A vault's first deposit goes entirely into its starting range; the cap takes effect from the first rebalance.
 - **Each new seat holder starts a fresh window.** A curator can't restart their own clock by selling the seat and buying it back, but a seat passed between different addresses gives each of them a full window.
 - **Slash credits go to the shares that exist when the slash lands.** Deposits close while a curator is slashable, which stops same-transaction sniping, but a depositor who enters just before that moment shares the credit with the LPs who sat through the neglect.
 - **A curator's window starts when they join, not when they bond.** A curator named on a vault that is already out of range should rebalance or propose before posting a bond.
@@ -298,7 +304,7 @@ VITE_CHAIN_ID=31337 npm run dev      # force local
 
 Next steps, each aimed at one of the [limitations above](#known-limitations). None of them is merged, so the limitations above still describe this code.
 
-1. **The clock reads the pool's own price.** Judge neglect on the out-of-range seconds that add up over each curator's window, so moving the price into range for a moment no longer clears it. The cost: a curator can become slashable while the vault is back in range. An external price reference behind `IPriceOracle` comes after it.
+1. **The clock reads the pool's own price.** Judge neglect on the out-of-range seconds that add up over each curator's window, so moving the price into range for a moment no longer clears it. The cost: a curator can become slashable while the vault is back in range. Then judge the clock against the Chainlink price that already guards rebalances, so moving only the pool price can't clear it.
 2. **Each new seat holder starts a fresh window.** Give a buyer who takes the seat while the vault is out of range a short deadline to rebalance instead of a full window.
 3. **Slash credits go to the shares that exist when the slash lands.** Release a slash credit to the vault's LPs over a period instead of all at once.
 4. **The seat market is for single-curator (Autonomous) vaults.** That entry also asks an LP who withdraws to settle seat tax first. Make `withdraw` settle it, so a leaving LP gets their share without doing so.
