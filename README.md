@@ -137,14 +137,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, the call flows, the trust
 
 ## Deployments
 
-<!-- OWNER-TODO: after the Sepolia redeploy and `npm run sync`, fill in the four addresses from the 11155111 entry of web/src/generated/deployments.json (factory, hook, registry, poolManager), then delete this line and the comment markers.
 | Contract | Sepolia |
 |---|---|
-| PactFactory | [FACTORY_ADDRESS](https://sepolia.etherscan.io/address/FACTORY_ADDRESS) |
-| PactHook | [HOOK_ADDRESS](https://sepolia.etherscan.io/address/HOOK_ADDRESS) |
-| CuratorRegistry | [REGISTRY_ADDRESS](https://sepolia.etherscan.io/address/REGISTRY_ADDRESS) |
-| PoolManager (Uniswap v4) | [POOL_MANAGER_ADDRESS](https://sepolia.etherscan.io/address/POOL_MANAGER_ADDRESS) |
--->
+| PactFactory | [0x8c7E1bA31df9375fb6aE7FFDc7C3930B666d6b77](https://sepolia.etherscan.io/address/0x8c7E1bA31df9375fb6aE7FFDc7C3930B666d6b77) |
+| PactHook | [0xFBbFcc297b5404770dFE9dC1FBf68040095b48c0](https://sepolia.etherscan.io/address/0xFBbFcc297b5404770dFE9dC1FBf68040095b48c0) |
+| CuratorRegistry | [0xA60c902CF2fe78a359f818d033e7ee340789eDc5](https://sepolia.etherscan.io/address/0xA60c902CF2fe78a359f818d033e7ee340789eDc5) |
+| PoolManager (Uniswap v4) | [0xE03A1074c86CFeDd5C142C4F04F1a1536e203543](https://sepolia.etherscan.io/address/0xE03A1074c86CFeDd5C142C4F04F1a1536e203543) |
+
+Demo vaults (WETH/USDC 0.30%, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure): Seat A [0xcCEAbE01…97931](https://sepolia.etherscan.io/address/0xcCEAbE019191076f22526CE96b314128c8B97931), Seat B [0x27d64c16…4757](https://sepolia.etherscan.io/address/0x27d64c16cC4834a9d46229B33D33d0cD50Bd4757), Approval [0xF7DD44bf…33B9](https://sepolia.etherscan.io/address/0xF7DD44bf954CB68ed2160B6060A9f3b143bA33B9), 2-of-3 Collaborative [0x7dCAFcDE…5154](https://sepolia.etherscan.io/address/0x7dCAFcDE7d96Dc2AF780Fb1C2050FFA48B4e5154).
 
 The app reads its addresses from [`web/src/generated/deployments.json`](web/src/generated/deployments.json), which `npm run sync` writes from the last broadcast.
 
