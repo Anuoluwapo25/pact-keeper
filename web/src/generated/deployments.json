@@ -16,11 +16,11 @@
     "startBlock": 1
   },
   "11155111": {
-    "registry": "0x0b9f5fbac83cfcc2f23bbbe14728c29f55d46a3e",
-    "factory": "0xe64c4b0f89028f0fbb4164d022ec787abaf77693",
-    "hook": "0x697c1b9e6c90008dcedbe07e7c26ffbad1ae48c0",
+    "registry": "0xb79497387077efe7ff0eee3ad51111ef6fe2b973",
+    "factory": "0x8a559434ebadf72045604c8e02ba4024639e2abd",
+    "hook": "0xe7665568b4130408e78596721075ea0683db48c0",
     "poolManager": "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543",
     "router": "0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe",
-    "startBlock": 12261820
+    "startBlock": 12263691
   }
 }
