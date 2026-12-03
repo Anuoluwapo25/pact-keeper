@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { Address, Hex } from 'viem'
 import { factoryAbi } from '../generated/abis'
-import { listCurators, listVaults, MODE_NAME, type Mode, type PoolKey } from '../lib/data'
+import { listCurators, listVaults, MODE_NAME, readVaultDetail, type Mode, type PoolKey } from '../lib/data'
 import { useApp, useLoad } from '../lib/app'
 import { CHAIN_ID, DEPLOYMENT, ETH_USD_FEED } from '../lib/config'
 import { publicClient, readSlot0, sameAddr } from '../lib/chain'
@@ -227,7 +227,17 @@ export default function CreateVault() {
     if (!ok) return
     const rows = await publicClient.readContract({ address: DEPLOYMENT.factory, abi: factoryAbi, functionName: 'allVaults' })
     const mine = [...rows].reverse().find((r) => sameAddr(r.owner, account))
-    if (mine) navigate(`/vaults/${mine.vault}`)
+    if (!mine) return
+    // Open the vault once it can be read: right after the transaction, the RPC node may still be a block behind.
+    for (let i = 0; i < 15; i++) {
+      try {
+        await readVaultDetail(mine.vault, account)
+        break
+      } catch {
+        await new Promise((r) => setTimeout(r, 2000))
+      }
+    }
+    navigate(`/vaults/${mine.vault}`)
   }
 
   const pctOf = (ticks: number) => ((1.0001 ** (ticks / 2) - 1) * 100).toFixed(ticks < 200 ? 2 : 1)
