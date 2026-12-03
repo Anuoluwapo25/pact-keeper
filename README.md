@@ -140,19 +140,20 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, the call flows, the trust
 
 ## Deployments
 
-The same code is live on two testnets. Each has a WETH/USDC 0.30% pool that started at the Chainlink ETH / USD price, and four demo vaults, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure and the Chainlink price guard at 10%.
+Pact is live on two testnets. Each has a WETH/USDC 0.30% pool that started at the Chainlink ETH / USD price, and four demo vaults, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure and the Chainlink price guard at 10%. On Sepolia, every demo vault also pays its curators a 10% performance fee. The Unichain Sepolia deployment runs the previous version, without the performance fee, until it is redeployed. Every contract is verified.
 
 | Contract | Sepolia | Unichain Sepolia |
 |---|---|---|
-| PactFactory | [0xe64C4B0F…7693](https://sepolia.etherscan.io/address/0xe64C4B0F89028f0fbB4164D022ec787abAf77693) | [0x65c96b40…AFf3](https://sepolia.uniscan.xyz/address/0x65c96b406b229834E755bb9b2448d0CAdFC7AFf3) |
-| PactHook | [0x697c1B9e…48c0](https://sepolia.etherscan.io/address/0x697c1B9e6C90008DcedBE07E7C26ffBAd1AE48c0) | [0xB0ad2CD9…C8c0](https://sepolia.uniscan.xyz/address/0xB0ad2CD9a126836903490Dc4655B69f75579C8c0) |
-| CuratorRegistry | [0x0B9f5fba…6A3e](https://sepolia.etherscan.io/address/0x0B9f5fbaC83cfCc2f23BbbE14728C29f55D46A3e) | [0xf1591933…8041](https://sepolia.uniscan.xyz/address/0xf1591933888b76b84688938F4Fe434F937BE8041) |
+| PactFactory | [0x8A559434…2ABD](https://sepolia.etherscan.io/address/0x8A559434ebadF72045604c8e02bA4024639e2ABD) | [0x65c96b40…AFf3](https://sepolia.uniscan.xyz/address/0x65c96b406b229834E755bb9b2448d0CAdFC7AFf3) |
+| PactHook | [0xe7665568…48c0](https://sepolia.etherscan.io/address/0xe7665568b4130408E78596721075eA0683db48c0) | [0xB0ad2CD9…C8c0](https://sepolia.uniscan.xyz/address/0xB0ad2CD9a126836903490Dc4655B69f75579C8c0) |
+| CuratorRegistry | [0xb7949738…B973](https://sepolia.etherscan.io/address/0xb79497387077EfE7fF0eEE3Ad51111EF6FE2B973) | [0xf1591933…8041](https://sepolia.uniscan.xyz/address/0xf1591933888b76b84688938F4Fe434F937BE8041) |
+| PerformanceFee (library) | [0x295173f9…B514](https://sepolia.etherscan.io/address/0x295173f9f8cC4e7a56c998038c9E55Ca6f2eB514) | not yet (see below) |
 | PoolManager (Uniswap v4) | [0xE03A1074…3543](https://sepolia.etherscan.io/address/0xE03A1074c86CFeDd5C142C4F04F1a1536e203543) | [0x00B036B5…62AC](https://sepolia.uniscan.xyz/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) |
 | Chainlink ETH / USD | [0x694AA176…5306](https://sepolia.etherscan.io/address/0x694AA1769357215DE4FAC081bf1f309aDC325306) | [0xd9c93081…6a9a](https://sepolia.uniscan.xyz/address/0xd9c93081210dFc33326B2af4C2c11848095E6a9a) |
-| Vault: Seat A | [0x2e0f8061…a5BB](https://sepolia.etherscan.io/address/0x2e0f80613ca767F52A7AC9D42D848cEd4845a5BB) | [0x2337A985…6E2a](https://sepolia.uniscan.xyz/address/0x2337A98592F6200a548260ec2e3B7000e95d6E2a) |
-| Vault: Seat B | [0x1709b139…2E42](https://sepolia.etherscan.io/address/0x1709b139156dfFF77bbaDbCA4227562CbC9f2E42) | [0x2A840486…b181](https://sepolia.uniscan.xyz/address/0x2A84048671BA0b97cF8442729014aeC67Dd3b181) |
-| Vault: Approval | [0x0dE477A1…ee1A](https://sepolia.etherscan.io/address/0x0dE477A1965325442807D75a5105fb0D8549ee1A) | [0xF61b2e7c…2032](https://sepolia.uniscan.xyz/address/0xF61b2e7c10FDd3647FdDf28EA12AAab5339b2032) |
-| Vault: 2-of-3 Collaborative | [0xb4291d6c…C766](https://sepolia.etherscan.io/address/0xb4291d6c6e1f913D5741C26213f537856F59C766) | [0x0c42617e…2bAd](https://sepolia.uniscan.xyz/address/0x0c42617eAF3b2Bbc1e380a35423a20C76D4D2bAd) |
+| Vault: Seat A | [0x02131180…4E7B](https://sepolia.etherscan.io/address/0x02131180F2E4424563744E115D87825F21EC4E7B) | [0x2337A985…6E2a](https://sepolia.uniscan.xyz/address/0x2337A98592F6200a548260ec2e3B7000e95d6E2a) |
+| Vault: Seat B | [0x12D02c10…A024](https://sepolia.etherscan.io/address/0x12D02c10Bf94C86dc0CAE41A10F824336D82A024) | [0x2A840486…b181](https://sepolia.uniscan.xyz/address/0x2A84048671BA0b97cF8442729014aeC67Dd3b181) |
+| Vault: Approval | [0xFbF7B6d6…1cF9](https://sepolia.etherscan.io/address/0xFbF7B6d6bE6e1243aA23dDFaad2aC8Db5b881cF9) | [0xF61b2e7c…2032](https://sepolia.uniscan.xyz/address/0xF61b2e7c10FDd3647FdDf28EA12AAab5339b2032) |
+| Vault: 2-of-3 Collaborative | [0x0bC3A1Be…319d](https://sepolia.etherscan.io/address/0x0bC3A1Be488dc2455A78DBd495AC57556dc7319d) | [0x0c42617e…2bAd](https://sepolia.uniscan.xyz/address/0x0c42617eAF3b2Bbc1e380a35423a20C76D4D2bAd) |
 
 The app reads its addresses from [`web/src/generated/deployments.json`](web/src/generated/deployments.json), which `npm run sync` writes from the last broadcast.
 
