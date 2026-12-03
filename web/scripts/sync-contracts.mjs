@@ -30,7 +30,10 @@ for (const [name, contract] of Object.entries(CONTRACTS)) {
 writeFileSync(join(outDir, 'abis.ts'), abis)
 
 // Uniswap v4 PoolManager on chains where the script uses the official deployment instead of deploying one.
-const OFFICIAL_POOL_MANAGER = { 11155111: '0xE03A1074c86CFeDd5C142C4F04F1a1536e203543' }
+const OFFICIAL_POOL_MANAGER = {
+  11155111: '0xE03A1074c86CFeDd5C142C4F04F1a1536e203543', // Sepolia
+  1301: '0x00B036B58a818B1BC34d502D3fE730Db729e62AC', // Unichain Sepolia
+}
 // The v1 demo swap router (PoolSwapTest) on Sepolia, reused by DeployPact via PACT_ROUTER.
 const KNOWN_ROUTER = { 11155111: '0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe' }
 
