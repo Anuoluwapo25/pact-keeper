@@ -28,6 +28,8 @@ export type ManagerConfig = {
   priceFeed: Address
   feedPricesToken1: boolean
   maxOracleDeviationBps: number
+  /** Curators' share of the vault's gain over holding, in bps; 0 = no performance fee. */
+  performanceFeeBps: number
 }
 
 /** The Harberger seat of a single-curator vault. Prices and tax are in the bond token. */
@@ -50,6 +52,11 @@ export type Performance = {
   feesValue: number // in the market's quote token
   feeApr: number // feesValue / tvl, annualised over the vault's age; NaN until the vault is APR_MIN_AGE old
   ageSeconds: number
+  /** When the performance-fee mark was set (0 = not yet). */
+  markSetAt: number
+  /** Value per share now against holding the tokens it had at the mark, both at today's price: +0.02 = beat holding
+   *  by 2%. NaN without a mark. Trading fees not yet collected aren't counted. */
+  vsHold: number
 }
 
 /** Fee APR is shown only once a vault is this old (seconds). Annualising a few hours of fees gives absurd numbers. */
@@ -255,7 +262,7 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
     pc.readContract({ ...m, functionName: 'depositsOpen' }),
     pc.readContract({ address: DEPLOYMENT!.hook, abi: hookAbi, functionName: 'outOfRangeSince', args: [r.vault] }),
   ])
-  const [slot0, sym0, sym1, dec0, dec1, curators, up, fees0, fees1, createdAt, block, seat] = await Promise.all([
+  const [slot0, sym0, sym1, dec0, dec1, curators, up, fees0, fees1, createdAt, block, seat, mark] = await Promise.all([
     readSlot0(poolId),
     symbolOf(key.currency0),
     symbolOf(key.currency1),
@@ -268,6 +275,7 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
     pc.readContract({ ...v, functionName: 'createdAt' }),
     pc.getBlock(),
     cfg.seatTaxBpsPerDay > 0 ? readSeatInfo(r.manager, cfg.seatTaxBpsPerDay) : Promise.resolve(undefined),
+    pc.readContract({ ...m, functionName: 'performance' }),
   ])
   const [lower, upper] = range
   const market = makeMarket([sym0, sym1], [dec0, dec1])
@@ -282,6 +290,8 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
     feesValue,
     feeApr: ageSeconds < APR_MIN_AGE ? NaN : tvl > 0 ? (feesValue / tvl) * ((365 * 86400) / ageSeconds) : 0,
     ageSeconds,
+    markSetAt: Number(mark[0]),
+    vsHold: mark[1] > 0n ? Number(mark[2]) / Number(mark[1]) - 1 : NaN,
   }
   return {
     address: r.vault,
@@ -315,6 +325,7 @@ export async function readVaultSummary(r: VaultRecord): Promise<VaultSummary> {
       priceFeed: cfg.priceFeed,
       feedPricesToken1: cfg.feedPricesToken1,
       maxOracleDeviationBps: cfg.maxOracleDeviationBps,
+      performanceFeeBps: cfg.performanceFeeBps,
     },
     curators,
     depositsOpen,

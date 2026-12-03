@@ -10,6 +10,13 @@ import { fmtDuration, fmtNum, shortAddr } from '../format'
 
 export const fmtPct = (x: number, digits = 1) => (Number.isFinite(x) ? `${(x * 100).toFixed(digits)}%` : '—')
 
+/** Signed percentage for gains against holding: +1.24% / −0.50%. */
+export const fmtGain = (x: number, digits = 2) =>
+  Number.isFinite(x) ? `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(digits)}%` : '—'
+
+/** Seconds between two performance-fee payments (PerformanceFee.CLAIM_INTERVAL). */
+const FEE_CLAIM_INTERVAL = 86400
+
 /** Ring gauge for uptime (0..1). Green above 90%, amber above 60%, red below. NaN (no record) shows the empty track. */
 export function UptimeRing({ value, size = 64, label = true }: { value: number; size?: number; label?: boolean }) {
   const r = (size - 8) / 2
@@ -81,11 +88,18 @@ export function PerformanceCard({ v }: { v: VaultDetail }) {
             </div>
           )}
           <div>
+            <dt>Vs holding</dt>
+            <dd title="Value per share now against simply holding the tokens it had at the mark, both at today's price">
+              {Number.isFinite(p.vsHold) ? <>{fmtGain(p.vsHold)} <span className="subtle">since {fmtDuration(Math.max(0, v.blockTime - p.markSetAt))} ago</span></> : 'Not measured yet'}
+            </dd>
+          </div>
+          <div>
             <dt>Vault age</dt>
             <dd>{fmtDuration(p.ageSeconds)}</dd>
           </div>
         </dl>
       </div>
+      {v.config.performanceFeeBps > 0 && <FeeNote v={v} />}
       <p className="fine perf-note">
         Recorded by the hook and the vault. Nobody can edit them.{' '}
         {account && (
@@ -95,6 +109,37 @@ export function PerformanceCard({ v }: { v: VaultDetail }) {
         )}
       </p>
     </Card>
+  )
+}
+
+/** The performance fee: what curators earn, and a button anyone can press to pay it (or to start measuring). */
+function FeeNote({ v }: { v: VaultDetail }) {
+  const { send, busy, step, account } = useApp()
+  const p = v.perf
+  const pct = v.config.performanceFeeBps / 100
+  const waitFor = p.markSetAt ? Math.max(0, p.markSetAt + FEE_CLAIM_INTERVAL - v.blockTime) : 0
+  const gain = Number.isFinite(p.vsHold) && p.vsHold > 0
+  let label: string
+  if (!p.markSetAt) label = 'Start measuring'
+  else if (waitFor > 0) label = `Next payment in ${fmtDuration(waitFor)}`
+  else label = gain ? 'Pay performance fee' : 'No gain to pay on'
+  return (
+    <div className="fee-note">
+      <p className="fine">
+        <strong>Performance fee: {pct}% of the gain over holding.</strong>{' '}
+        Curators are paid in new vault shares, only on value above simply holding the tokens the vault had at the
+        last payment (a high-water mark), so a loss must be made back first. Anyone can trigger it, at most once a day.
+      </p>
+      {account && (
+        <button
+          className="btn btn-secondary btn-sm"
+          disabled={busy || (!!p.markSetAt && (waitFor > 0 || !gain))}
+          onClick={() => send(p.markSetAt ? 'Pay performance fee' : 'Start measuring', { address: v.manager, abi: managerAbi, functionName: 'claimPerformanceFee' })}
+        >
+          {step === 'Pay performance fee' || step === 'Start measuring' ? 'Sending…' : label}
+        </button>
+      )}
+    </div>
   )
 }
 

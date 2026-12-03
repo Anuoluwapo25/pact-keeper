@@ -8,19 +8,19 @@
     "startBlock": 69441200
   },
   "31337": {
-    "registry": "0x2279b7a0a67db372996a5fab50d91eaa73d2ebe6",
-    "factory": "0x610178da211fef7d417bc0e6fed39f05609ad788",
-    "hook": "0xd0e046a32e98e9b5e6d253a37c7e0509d64b48c0",
-    "poolManager": "0xe7f1725e7734ce288f8367e1bb143e90bb3f0512",
-    "router": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+    "registry": "0x8a791620dd6260079bf849dc5567adc3f2fdc318",
+    "factory": "0xb7f8bc63bbcad18155201308c8f3540b07f84f5e",
+    "hook": "0x7826b83610acc329ae899e4fae773076110f08c0",
+    "poolManager": "0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0",
+    "router": "0xcf7ed3acca5a467e9e704c703e8d87f634fb0fc9",
     "startBlock": 1
   },
   "11155111": {
-    "registry": "0x0b9f5fbac83cfcc2f23bbbe14728c29f55d46a3e",
-    "factory": "0xe64c4b0f89028f0fbb4164d022ec787abaf77693",
-    "hook": "0x697c1b9e6c90008dcedbe07e7c26ffbad1ae48c0",
+    "registry": "0xb79497387077efe7ff0eee3ad51111ef6fe2b973",
+    "factory": "0x8a559434ebadf72045604c8e02ba4024639e2abd",
+    "hook": "0xe7665568b4130408e78596721075ea0683db48c0",
     "poolManager": "0xE03A1074c86CFeDd5C142C4F04F1a1536e203543",
     "router": "0x9B6b46e2c869aa39918Db7f52f5557FE577B6eEe",
-    "startBlock": 12261820
+    "startBlock": 12263691
   }
 }

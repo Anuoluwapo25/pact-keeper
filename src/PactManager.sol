@@ -15,6 +15,7 @@ import {IPactHook} from "./interfaces/IPactHook.sol";
 import {IPactManager} from "./interfaces/IPactManager.sol";
 import {ICuratorRegistry} from "./interfaces/ICuratorRegistry.sol";
 import {IAggregatorV3} from "./interfaces/IAggregatorV3.sol";
+import {PerformanceFee} from "./libraries/PerformanceFee.sol";
 
 /// @title PactManager
 /// @notice Decides *who* may move one PactVault's position, and holds its curators' bonds.
@@ -68,6 +69,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         address priceFeed; // Chainlink price feed guarding rebalances (address(0) = no guard)
         bool feedPricesToken1; // true: the feed prices currency1 in currency0 (ETH/USD with WETH as currency1)
         uint16 maxOracleDeviationBps; // largest allowed distance between the pool price and the feed's
+        uint16 performanceFeeBps; // curators' share of the vault's gain over holding (0 = no fee)
     }
 
     struct Curator {
@@ -109,6 +111,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     uint256 public constant MAX_SEAT_PRICE = type(uint128).max; // price × tax rate × elapsed time always fits
     uint256 public constant SEAT_BOND_GRACE = 1 days; // a new holder's price stands this long before their first bond
     uint256 public constant ORACLE_MAX_AGE = 2 days; // an older feed answer is treated as unavailable
+    uint16 public constant MAX_PERFORMANCE_FEE_BPS = 2000; // at most 20% of the gain over holding
     /// @dev PactVault.DeploymentTooLow(uint256).
     bytes4 internal constant DEPLOYMENT_TOO_LOW = bytes4(keccak256("DeploymentTooLow(uint256)"));
 
@@ -157,6 +160,11 @@ contract PactManager is IPactManager, ReentrancyGuard {
     /// @notice Times the seat changed hands through `buySeat`.
     uint32 public seatSales;
 
+    /// @notice The performance fee's measuring stick: the tokens one share held when the last fee was paid (or when
+    ///         the curators first acted), when that was, and slash/seat-tax money paid to LPs since, which doesn't
+    ///         count as the curators' gain. See `PerformanceFee` for how it's used.
+    PerformanceFee.State public feeState;
+
     // ------------------------------------------------------------------
     // Errors and events
     // ------------------------------------------------------------------
@@ -191,6 +199,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     error AlreadySeatHolder();
     error SeatPriceAboveMax();
     error PriceFarFromOracle(uint256 deviationBps);
+    error NoPerformanceFee();
 
     event Initialized(address indexed vault, address indexed owner, Mode mode, uint8 threshold);
     event CuratorAdded(address indexed curator);
@@ -277,6 +286,13 @@ contract PactManager is IPactManager, ReentrancyGuard {
             revert InvalidConfig();
         }
         if (cfg.seatTaxBpsPerDay > MAX_SEAT_TAX_BPS_PER_DAY) revert InvalidConfig();
+        // A performance fee needs the Chainlink guard. The gain is measured at the pool's price, and without an
+        // outside price to compare against, someone could push the pool price, hold it into the next block, and make
+        // the curator look better than they are. Capped at 20% of the gain.
+        if (
+            cfg.performanceFeeBps > MAX_PERFORMANCE_FEE_BPS
+                || (cfg.performanceFeeBps != 0 && cfg.priceFeed == address(0))
+        ) revert InvalidConfig();
         if (cfg.priceFeed != address(0) && (cfg.maxOracleDeviationBps == 0 || cfg.maxOracleDeviationBps > BPS)) {
             revert InvalidConfig();
         }
@@ -356,6 +372,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
             emit RebalanceBlockedByOracle(msg.sender, tickLower, tickUpper, deviation);
             return;
         }
+        _startFeeBase();
         try vault.rebalance(tickLower, tickUpper) {}
         catch (bytes memory err) {
             // A valid range the vault can't fund (its deployment minimum is out of reach: a pool too thin to swap
@@ -454,6 +471,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         (bool guarded, uint256 deviation) = oracleDeviationBps();
         if (guarded && deviation > _config.maxOracleDeviationBps) revert PriceFarFromOracle(deviation);
         p.status = Status.Executed;
+        _startFeeBase();
         vault.rebalance(p.tickLower, p.tickUpper);
         registry.recordRebalance(p.proposer);
         emit Rebalanced(p.proposer, id, p.tickLower, p.tickUpper);
@@ -517,6 +535,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         if (toVault > 0) {
             bondToken.forceApprove(address(vault), toVault);
             vault.receiveSlash(toVault, _config.bondIsCurrency0);
+            if (_config.performanceFeeBps != 0) PerformanceFee.addCredit(feeState, vault, toVault);
         }
         if (bounty > 0) bondToken.safeTransfer(msg.sender, bounty);
         emit Slashed(curator, msg.sender, slashAmount, bounty);
@@ -653,7 +672,61 @@ contract PactManager is IPactManager, ReentrancyGuard {
         }
         bondToken.forceApprove(address(vault), owed);
         vault.receiveSlash(owed, _config.bondIsCurrency0);
+        if (_config.performanceFeeBps != 0) PerformanceFee.addCredit(feeState, vault, owed);
         emit SeatTaxPaid(holder, owed);
+    }
+
+    // ------------------------------------------------------------------
+    // Performance fee
+    // ------------------------------------------------------------------
+
+    /// @notice Pays the curators their cut of what the vault earned over simply holding the tokens.
+    ///         Anyone can call it (a curator usually will). The cut is minted as new vault shares and split equally
+    ///         between the curators who are active and not suspended; a slashed curator gets nothing.
+    ///
+    ///         It pays nothing and reverts when:
+    ///         - the vault hasn't beaten holding since the last payment (losses have to be earned back first);
+    ///         - the last payment was less than a day ago;
+    ///         - the pool price moved too much within this block, or is too far from Chainlink's price.
+    ///
+    ///         The first call only takes the starting snapshot. See `PerformanceFee` for the maths.
+    function claimPerformanceFee() external nonReentrant {
+        if (_config.performanceFeeBps == 0) revert NoPerformanceFee();
+        if (feeState.baseAt != 0) {
+            // Compare the pool price with Chainlink before paying. If the feed is stale or broken we can't check,
+            // so we refuse and wait. (A rebalance still goes ahead in that case: fixing a position shouldn't be
+            // blocked by a feed outage, but paying a fee can wait.)
+            (bool guarded, uint256 deviation) = oracleDeviationBps();
+            if (!guarded || deviation > _config.maxOracleDeviationBps) revert PriceFarFromOracle(deviation);
+        }
+        PerformanceFee.claim(
+            feeState, vault, hook, _config.performanceFeeBps, _config.bondIsCurrency0, _feeRecipients()
+        );
+    }
+
+    /// @notice For the app's "vs holding" number: the value of one share if its snapshot tokens had been held, and
+    ///         one share's value now, both at today's price. Also when the snapshot was taken.
+    function performance() external view returns (uint64 baseSetAt, uint256 baseValue, uint256 nowValue) {
+        return PerformanceFee.performance(feeState, vault, hook, _config.bondIsCurrency0);
+    }
+
+    /// @dev Called right before every rebalance. The first time, it takes the snapshot, so the curators are measured
+    ///      from the position the owner set up, not from after their own first move.
+    function _startFeeBase() internal {
+        if (feeState.baseAt == 0 && _config.performanceFeeBps != 0) PerformanceFee.start(feeState, vault);
+    }
+
+    /// @dev Curators who get a cut: every active curator who isn't suspended.
+    function _feeRecipients() internal view returns (address[] memory to) {
+        uint256 n;
+        to = new address[](_activeCurators.length);
+        for (uint256 i; i < _activeCurators.length; ++i) {
+            if (!_curators[_activeCurators[i]].suspended) to[n++] = _activeCurators[i];
+        }
+        // Shrink the array to the n addresses actually filled in.
+        assembly ("memory-safe") {
+            mstore(to, n)
+        }
     }
 
     // ------------------------------------------------------------------

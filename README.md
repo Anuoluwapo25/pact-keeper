@@ -50,7 +50,7 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
 3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
 4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
-5. `forge test`, which runs 270 tests in 22 suites, then [Known limitations](#known-limitations).
+5. `forge test`, which runs 294 tests in 23 suites, then [Known limitations](#known-limitations).
 
 ## The mechanism in 30 seconds
 
@@ -87,6 +87,7 @@ Curated liquidity runs on trust. An LP who hands a position to a manager can't v
 1. **Proof of performance.** The hook records each vault's **uptime** (time in range) on every swap, and each vault records every **fee** it earns. The record is written by the chain, not by the curator. The app ranks vaults by these numbers in the **Curator league**.
 2. **Seats for sale (Harberger market).** In open-seat vaults the right to curate is always for sale at the holder's own price, and the holder pays a daily tax on that price to the LPs. A better curator can buy the job at any moment. A holder who is slashed, runs out of bond, or never bonded within a day of joining loses the seat for free.
 3. **Neglect is slashed.** Curators post bonds. If the position stays out of range past the vault's limit, anyone can slash the curators who did nothing about it and earn a bounty. The rest goes to the LPs.
+4. **Curators earn when LPs win (performance fee).** A vault can pay its curators a share (at most 20%) of its **gain over simply holding**: the value per share now against the tokens it held per share at a high-water mark, both valued at the same price, so a market move is not a gain and only fees and the curators' range choices are. The fee is paid in new vault shares, at most once a day, and the mark only moves when a fee is paid, so a loss must be made back first. Slash and seat-tax credits don't count. It needs the Chainlink guard and fails closed: no fee while the feed is unusable, while the pool price is too far from Chainlink's, or while the price has been pushed within the block. The app shows every vault's **vs holding** figure in the league.
 
 On top of that, an LP can:
 
@@ -119,6 +120,7 @@ The three pieces reinforce each other. The seat price a curator declares sets bo
 | [`PactHook`](src/PactHook.sol) | The v4 hook. Pact pools are **open** to every LP; the hook keeps each registered vault's liquidity inside its mandate. Up to 8 vaults per pool, each with its own position. Keeps an out-of-range clock and an **uptime record per vault**, updated on swaps without calling any vault. |
 | [`PactVault`](src/PactVault.sol) | ERC20 share vault holding one position. `deposit(amount0Max, amount1Max, minShares)` and `withdraw(shares, amount0Min, amount1Min)` are slippage-protected. `rebalance` can only be called by the vault's manager and checks every mandate rule. Records every fee earned (`collectFees()` is callable by anyone). Receives slashed bonds and seat tax as LP assets. |
 | [`PactManager`](src/PactManager.sol) | One clone per vault. Holds the management mode, the curators, per-curator bonds (7-day withdrawal delay), proposals (expiry, replay protection, one live proposal per curator), approvals, curator changes after an owner-chosen notice period, mode-aware slashing, the **Harberger seat market** (`buySeat`, `setSeatPrice`, `settleSeatTax`), and the optional **Chainlink price guard** (`oracleDeviationBps`): a rebalance only executes while the pool price is within the vault's limit of a Chainlink feed. |
+| [`PerformanceFee`](src/libraries/PerformanceFee.sol) | External library the manager runs for the performance fee: the high-water mark, the gain over holding, credits per share, and minting fee shares through the vault's `mintFeeShares` (manager only). A library so PactManager stays under the 24 KB contract-size limit. |
 | [`CuratorRegistry`](src/CuratorRegistry.sol) | Self-reported profiles, plus on-chain counts that only factory-created managers can write. |
 | [`PactFactory`](src/PactFactory.sol) | Anyone can create a vault (they become its owner) with their own mandate, mode and curators in one transaction. Creates Pact pools (static LP fee only) and prunes vaults that never received a deposit. |
 
@@ -138,19 +140,20 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, the call flows, the trust
 
 ## Deployments
 
-The same code is live on two testnets. Each has a WETH/USDC 0.30% pool that started at the Chainlink ETH / USD price, and four demo vaults, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure and the Chainlink price guard at 10%.
+Pact is live on two testnets. Each has a WETH/USDC 0.30% pool that started at the Chainlink ETH / USD price, and four demo vaults, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure and the Chainlink price guard at 10%. On Sepolia, every demo vault also pays its curators a 10% performance fee. The Unichain Sepolia deployment runs the previous version, without the performance fee, until it is redeployed. Every contract is verified.
 
 | Contract | Sepolia | Unichain Sepolia |
 |---|---|---|
-| PactFactory | [0xe64C4B0F…7693](https://sepolia.etherscan.io/address/0xe64C4B0F89028f0fbB4164D022ec787abAf77693) | [0x65c96b40…AFf3](https://sepolia.uniscan.xyz/address/0x65c96b406b229834E755bb9b2448d0CAdFC7AFf3) |
-| PactHook | [0x697c1B9e…48c0](https://sepolia.etherscan.io/address/0x697c1B9e6C90008DcedBE07E7C26ffBAd1AE48c0) | [0xB0ad2CD9…C8c0](https://sepolia.uniscan.xyz/address/0xB0ad2CD9a126836903490Dc4655B69f75579C8c0) |
-| CuratorRegistry | [0x0B9f5fba…6A3e](https://sepolia.etherscan.io/address/0x0B9f5fbaC83cfCc2f23BbbE14728C29f55D46A3e) | [0xf1591933…8041](https://sepolia.uniscan.xyz/address/0xf1591933888b76b84688938F4Fe434F937BE8041) |
+| PactFactory | [0x8A559434…2ABD](https://sepolia.etherscan.io/address/0x8A559434ebadF72045604c8e02bA4024639e2ABD) | [0x65c96b40…AFf3](https://sepolia.uniscan.xyz/address/0x65c96b406b229834E755bb9b2448d0CAdFC7AFf3) |
+| PactHook | [0xe7665568…48c0](https://sepolia.etherscan.io/address/0xe7665568b4130408E78596721075eA0683db48c0) | [0xB0ad2CD9…C8c0](https://sepolia.uniscan.xyz/address/0xB0ad2CD9a126836903490Dc4655B69f75579C8c0) |
+| CuratorRegistry | [0xb7949738…B973](https://sepolia.etherscan.io/address/0xb79497387077EfE7fF0eEE3Ad51111EF6FE2B973) | [0xf1591933…8041](https://sepolia.uniscan.xyz/address/0xf1591933888b76b84688938F4Fe434F937BE8041) |
+| PerformanceFee (library) | [0x295173f9…B514](https://sepolia.etherscan.io/address/0x295173f9f8cC4e7a56c998038c9E55Ca6f2eB514) | not yet (see below) |
 | PoolManager (Uniswap v4) | [0xE03A1074…3543](https://sepolia.etherscan.io/address/0xE03A1074c86CFeDd5C142C4F04F1a1536e203543) | [0x00B036B5…62AC](https://sepolia.uniscan.xyz/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) |
 | Chainlink ETH / USD | [0x694AA176…5306](https://sepolia.etherscan.io/address/0x694AA1769357215DE4FAC081bf1f309aDC325306) | [0xd9c93081…6a9a](https://sepolia.uniscan.xyz/address/0xd9c93081210dFc33326B2af4C2c11848095E6a9a) |
-| Vault: Seat A | [0x2e0f8061…a5BB](https://sepolia.etherscan.io/address/0x2e0f80613ca767F52A7AC9D42D848cEd4845a5BB) | [0x2337A985…6E2a](https://sepolia.uniscan.xyz/address/0x2337A98592F6200a548260ec2e3B7000e95d6E2a) |
-| Vault: Seat B | [0x1709b139…2E42](https://sepolia.etherscan.io/address/0x1709b139156dfFF77bbaDbCA4227562CbC9f2E42) | [0x2A840486…b181](https://sepolia.uniscan.xyz/address/0x2A84048671BA0b97cF8442729014aeC67Dd3b181) |
-| Vault: Approval | [0x0dE477A1…ee1A](https://sepolia.etherscan.io/address/0x0dE477A1965325442807D75a5105fb0D8549ee1A) | [0xF61b2e7c…2032](https://sepolia.uniscan.xyz/address/0xF61b2e7c10FDd3647FdDf28EA12AAab5339b2032) |
-| Vault: 2-of-3 Collaborative | [0xb4291d6c…C766](https://sepolia.etherscan.io/address/0xb4291d6c6e1f913D5741C26213f537856F59C766) | [0x0c42617e…2bAd](https://sepolia.uniscan.xyz/address/0x0c42617eAF3b2Bbc1e380a35423a20C76D4D2bAd) |
+| Vault: Seat A | [0x02131180…4E7B](https://sepolia.etherscan.io/address/0x02131180F2E4424563744E115D87825F21EC4E7B) | [0x2337A985…6E2a](https://sepolia.uniscan.xyz/address/0x2337A98592F6200a548260ec2e3B7000e95d6E2a) |
+| Vault: Seat B | [0x12D02c10…A024](https://sepolia.etherscan.io/address/0x12D02c10Bf94C86dc0CAE41A10F824336D82A024) | [0x2A840486…b181](https://sepolia.uniscan.xyz/address/0x2A84048671BA0b97cF8442729014aeC67Dd3b181) |
+| Vault: Approval | [0xFbF7B6d6…1cF9](https://sepolia.etherscan.io/address/0xFbF7B6d6bE6e1243aA23dDFaad2aC8Db5b881cF9) | [0xF61b2e7c…2032](https://sepolia.uniscan.xyz/address/0xF61b2e7c10FDd3647FdDf28EA12AAab5339b2032) |
+| Vault: 2-of-3 Collaborative | [0x0bC3A1Be…319d](https://sepolia.etherscan.io/address/0x0bC3A1Be488dc2455A78DBd495AC57556dc7319d) | [0x0c42617e…2bAd](https://sepolia.uniscan.xyz/address/0x0c42617eAF3b2Bbc1e380a35423a20C76D4D2bAd) |
 
 The app reads its addresses from [`web/src/generated/deployments.json`](web/src/generated/deployments.json), which `npm run sync` writes from the last broadcast.
 
@@ -167,10 +170,10 @@ forge test
 FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foundry 1.10)
 ```
 
-`forge test` and the Solar run each execute the same 270 tests in 22 suites, and all of them pass locally.
+`forge test` and the Solar run each execute the same 294 tests in 23 suites, and all of them pass locally.
 
 <details>
-<summary>What the 22 suites cover</summary>
+<summary>What the 23 suites cover</summary>
 
 | Suite | Covers |
 |---|---|
@@ -188,8 +191,9 @@ FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foun
 | `PactManager.SlashRevoke.t.sol`, `PactManager.Liability.t.sol`, `PactManager.Changes.t.sol` | only inactive curators are slashed, slashes isolated per vault, leaving and coming back doesn't restart a curator's clock, scheduled curator changes that no longer apply are refused, removal restarts a pending bond withdrawal's delay |
 | `PactFactory.Prune.t.sol` | pruning unfunded vaults, a pruned vault takes no deposits and still pays out |
 | `PactDecimals.t.sol` | USDC (6 decimals) / WETH (18 decimals) at a realistic price: faucet-sized deposits, WETH bond, rebalance, slash, withdraw |
+| `PactManager.PerformanceFee.t.sol` | the performance fee: the mark is set by the first claim or the curators' first move, trading fees pay the curators their share in withdrawable shares, a price move alone or seat tax is not a gain, a loss must be made back, a credit followed by a large deposit stays out of the gain, no fee with no LPs left or within a day, a pushed price or an objecting Chainlink guard blocks it, suspended curators aren't paid, a fee needs a feed, fuzzed bound on the fee |
 | `PactFlow.t.sol` | happy path |
-| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated, every rebalance (with and without swaps) deploys between the mandate's minimum and cap and its swap stays within its price limit, no vault rebalances while its Chainlink guard objects |
+| `PactInvariants.t.sol` | stateful fuzzing: outside LPs can never change a vault's position, withdraw always succeeds, no rebalance while suspended, curators can't extract LP funds, solvency, vaults in the same pool stay isolated, every rebalance (with and without swaps) deploys between the mandate's minimum and cap and its swap stays within its price limit, no vault rebalances while its Chainlink guard objects, a performance fee is only paid on a gain over holding, never above its share of it, never takes the LPs below the mark and never while the guard objects |
 
 </details>
 
@@ -304,11 +308,15 @@ VITE_CHAIN_ID=31337 npm run dev      # force local
 - **Uptime belongs to the vault**, since creation, not to the curator who holds it today. Fee APR is fees recorded so far divided by current value, annualised over the vault's age: a simple, verifiable measure, not a forecast. A curator who controls most of a pool's in-range liquidity can inflate it by trading against their own vault.
 - **The seat market is for single-curator (Autonomous) vaults.** Seat tax is paid from the holder's bond, so holders should bond above the minimum. Tax accrues only while the vault has LPs, and it is paid out when someone settles it (every deposit does; an LP who withdraws should settle first to collect their share).
 - The curator registry records counts, not performance. Returns have to be computed from vault data, and they depend on the market.
+- **The performance fee is measured at the price when it is claimed.** Both bundles are valued at the same price, so a market move alone isn't a gain, but once the curators' choices changed the vault's token mix, the gain depends on that price: a fee claimed when the price favours the mix is kept if the price reverts. The Chainlink guard (required for a fee) and the in-block check bound how far the claim price can be from the market's, and a fee is at most daily. The amounts are read at the current pool price and valued at the start-of-block price, which overstates the value slightly within the in-block limit.
+- **The fee's mark is per share, not per LP.** New depositors share the fee on gains made before they joined, and an LP who leaves before a claim pays none. Fee shares make curators LPs: they share later slash and seat-tax credits, and a seat buyer collects the fee for gains made under the previous holder.
 - Only standard ERC20 tokens and static-fee pools are supported: native ETH must be wrapped as WETH, and fee-on-transfer tokens aren't supported.
 
 ## Roadmap
 
 Next steps, each aimed at one of the [limitations above](#known-limitations). None of them is merged, so the limitations above still describe this code.
+
+0. **Proven track records with Brevis.** A curator's record across every vault and chain, proven with Brevis ZK proofs, so a reputation can travel and the fee can be measured over longer windows than the chain can cheaply read.
 
 1. **The clock reads the pool's own price.** Judge neglect on the out-of-range seconds that add up over each curator's window, so moving the price into range for a moment no longer clears it. The cost: a curator can become slashable while the vault is back in range. Then judge the clock against the Chainlink price that already guards rebalances, so moving only the pool price can't clear it.
 2. **Each new seat holder starts a fresh window.** Give a buyer who takes the seat while the vault is out of range a short deadline to rebalance instead of a full window.

@@ -64,6 +64,7 @@ contract DeployPact is Script {
     address constant UNICHAIN_SEPOLIA_WETH = 0x4200000000000000000000000000000000000006;
     address constant UNICHAIN_SEPOLIA_ETH_USD = 0xd9c93081210dFc33326B2af4C2c11848095E6a9a; // Chainlink ETH / USD
     uint16 constant ORACLE_DEVIATION_BPS = 1000; // demo vaults refuse rebalances 10% or more off the Chainlink price
+    uint16 constant PERFORMANCE_FEE_BPS = 1000; // demo vaults pay curators 10% of the gain over holding
     int24 constant SPACING = 60;
     int24 constant HALF_RANGE = 300; // initial vault range: centre ± 300 ticks (about ±3%)
     uint256 constant BOND = 0.005 ether; // WETH per curator (the mandate's minimum)
@@ -349,7 +350,8 @@ contract DeployPact is Script {
             seatTaxBpsPerDay: 0,
             priceFeed: priceFeed,
             feedPricesToken1: address(usdc) < address(weth), // ETH / USD prices WETH, which is currency1 here
-            maxOracleDeviationBps: priceFeed == address(0) ? 0 : ORACLE_DEVIATION_BPS
+            maxOracleDeviationBps: priceFeed == address(0) ? 0 : ORACLE_DEVIATION_BPS,
+            performanceFeeBps: priceFeed == address(0) ? 0 : PERFORMANCE_FEE_BPS // a fee needs the Chainlink guard
         });
     }
 

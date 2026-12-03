@@ -464,6 +464,7 @@ function MandateCard({ v, bondSym }: { v: VaultDetail; bondSym: string }) {
             <Row label="Minimum bond per curator">{fmtBond(v, v.config.minBond)} {bondSym}</Row>
             <Row label="Slash per offense">{v.config.slashBps / 100}% of bond</Row>
             <Row label="Reporter bounty">{v.config.reporterBountyBps / 100}% of the slash</Row>
+            <Row label="Performance fee">{v.config.performanceFeeBps === 0 ? 'None' : `${v.config.performanceFeeBps / 100}% of the gain over holding`}</Row>
           </dl>
         </div>
         <div>

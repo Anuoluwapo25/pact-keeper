@@ -293,6 +293,12 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
         emit SlashReceived(amount, inCurrency0);
     }
 
+    /// @notice Mints performance-fee shares to a curator. Only the manager calls it, and only out of the vault's
+    ///         measured gain over holding (see `PactManager.claimPerformanceFee`).
+    function mintFeeShares(address to, uint256 shares) external onlyManager {
+        _mint(to, shares);
+    }
+
     // ------------------------------------------------------------------
     // Unlock callback
     // ------------------------------------------------------------------

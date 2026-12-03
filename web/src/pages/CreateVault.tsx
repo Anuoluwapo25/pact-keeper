@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { Address, Hex } from 'viem'
 import { factoryAbi } from '../generated/abis'
-import { listCurators, listVaults, MODE_NAME, type Mode, type PoolKey } from '../lib/data'
+import { listCurators, listVaults, MODE_NAME, readVaultDetail, type Mode, type PoolKey } from '../lib/data'
 import { useApp, useLoad } from '../lib/app'
 import { CHAIN_ID, DEPLOYMENT, ETH_USD_FEED } from '../lib/config'
 import { publicClient, readSlot0, sameAddr } from '../lib/chain'
@@ -120,6 +120,7 @@ export default function CreateVault() {
   const [slashPct, setSlashPct] = useState(50)
   const [bountyPct, setBountyPct] = useState(10)
   const [bondChoice, setBondChoice] = useState<0 | 1>()
+  const [perfFeePct, setPerfFeePct] = useState(10)
   const bondIdx: 0 | 1 = bondChoice ?? quoteIdx // default: bond in the pair's quote currency (e.g. USDC)
   const bond0 = bondIdx === 0
   const setBond0 = (b: boolean) => setBondChoice(b ? 0 : 1)
@@ -156,6 +157,7 @@ export default function CreateVault() {
     { ok: bondAmt > 0n, text: 'Minimum bond is above zero' },
     { ok: slashPct > 0 && slashPct <= 100, text: 'Slash between 1% and 100% of the bond' },
     { ok: bountyPct >= 0 && bountyPct <= 100, text: 'Bounty between 0% and 100% of the slash' },
+    { ok: perfFeePct >= 0 && perfFeePct <= 20, text: 'Performance fee between 0% and 20% of the gain' },
   ]
   const poolOk = !!key && !!slot0 && vaultsInPool < 8 && (poolExists || !!ref)
   const stepOk = [poolOk, ruleChecks.every((c) => c.ok), mgmtChecks.every((c) => c.ok), bondChecks.every((c) => c.ok), true]
@@ -214,6 +216,7 @@ export default function CreateVault() {
             priceFeed: guardOn ? ethFeed! : '0x0000000000000000000000000000000000000000',
             feedPricesToken1: sym1 === 'WETH', // ETH / USD prices WETH
             maxOracleDeviationBps: guardOn ? Math.round(oraclePct * 100) : 0,
+            performanceFeeBps: Math.round(perfFeePct * 100),
           },
           curators: picked,
           name,
@@ -224,7 +227,17 @@ export default function CreateVault() {
     if (!ok) return
     const rows = await publicClient.readContract({ address: DEPLOYMENT.factory, abi: factoryAbi, functionName: 'allVaults' })
     const mine = [...rows].reverse().find((r) => sameAddr(r.owner, account))
-    if (mine) navigate(`/vaults/${mine.vault}`)
+    if (!mine) return
+    // Open the vault once it can be read: right after the transaction, the RPC node may still be a block behind.
+    for (let i = 0; i < 15; i++) {
+      try {
+        await readVaultDetail(mine.vault, account)
+        break
+      } catch {
+        await new Promise((r) => setTimeout(r, 2000))
+      }
+    }
+    navigate(`/vaults/${mine.vault}`)
   }
 
   const pctOf = (ticks: number) => ((1.0001 ** (ticks / 2) - 1) * 100).toFixed(ticks < 200 ? 2 : 1)
@@ -417,6 +430,7 @@ export default function CreateVault() {
                 </label>
                 <NumField label="Slash per offense" suffix="% of bond" value={slashPct} onChange={setSlashPct} />
                 <NumField label="Reporter bounty" suffix="% of slash" value={bountyPct} onChange={setBountyPct} hint="Pays whoever reports the negligence" />
+                <NumField label="Performance fee" suffix="% of gain" value={perfFeePct} step={1} onChange={setPerfFeePct} hint="Curators earn this share of the vault's gain over simply holding the tokens, in vault shares, with a high-water mark. 0 = no fee; at most 20%." />
               </div>
               <ul className="checks">{bondChecks.map((c) => <Check key={c.text} ok={c.ok}>{c.text}</Check>)}</ul>
             </Card>
@@ -442,6 +456,7 @@ export default function CreateVault() {
                 </Review>
                 <Review title="Bonds">
                   <span>Min {minBond} {bond0 ? sym0 : sym1} per curator · slash {slashPct}% · bounty {bountyPct}%</span>
+                  <span className="subtle">{perfFeePct > 0 ? `Curators earn ${perfFeePct}% of the gain over holding` : 'No performance fee'}</span>
                 </Review>
               </div>
               <div className="callout">

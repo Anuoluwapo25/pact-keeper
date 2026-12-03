@@ -108,7 +108,8 @@ abstract contract PactBase is Test, Deployers {
             seatTaxBpsPerDay: 0,
             priceFeed: address(0),
             feedPricesToken1: false,
-            maxOracleDeviationBps: 0
+            maxOracleDeviationBps: 0,
+            performanceFeeBps: 0
         });
     }
 

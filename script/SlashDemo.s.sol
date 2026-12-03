@@ -89,7 +89,8 @@ contract SlashDemo is Script {
                     seatTaxBpsPerDay: 0,
                     priceFeed: address(0), // no price guard: this demo only pushes the price out and slashes
                     feedPricesToken1: false,
-                    maxOracleDeviationBps: 0
+                    maxOracleDeviationBps: 0,
+                    performanceFeeBps: 0
                 }),
                 curators: curators,
                 name: "Pact Slash Demo",

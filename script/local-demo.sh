@@ -30,7 +30,8 @@ SEAT_A_M=$(field 0 2); SEAT_B_V=$(field 1 1); SEAT_B_M=$(field 1 2); APPR_M=$(fi
 
 send() { local key=$1; shift; cast send --private-key "$key" --rpc-url "$RPC" "$@" >/dev/null; }
 warp() { cast rpc evm_increaseTime "$1" --rpc-url "$RPC" >/dev/null; cast rpc evm_mine --rpc-url "$RPC" >/dev/null; }
-act() { forge script script/DemoActivity.s.sol --sig "$1" "${@:2}" --rpc-url "$RPC" --broadcast --private-key $K0 >/dev/null 2>&1; }
+# Arguments go after `--`, so a negative tick isn't read as a flag.
+act() { forge script script/DemoActivity.s.sol --sig "$1" --rpc-url "$RPC" --broadcast --private-key $K0 -- "${@:2}" >/dev/null 2>&1; }
 
 RANGE=$(cast call "$SEAT_B_V" "activeRange()(int24,int24)" --rpc-url "$RPC" | awk '{print $1}' | tr '\n' ' ')
 LO=$(echo $RANGE | cut -d' ' -f1); HI=$(echo $RANGE | cut -d' ' -f2); C=$(( (LO + HI) / 2 ))
