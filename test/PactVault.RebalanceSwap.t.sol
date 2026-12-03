@@ -131,17 +131,20 @@ contract RebalanceSwapTest is PactBase {
 
     /// @notice Without swaps the same recovery deploys almost nothing, so the minimum rejects it and the clock keeps
     ///         running: the curator can't look active while the vault's money sits idle.
-    function test_recoveryAfterFullExit_withoutSwaps_reverts() public {
+    function test_recoveryAfterFullExit_withoutSwaps_isRefusedButCounts() public {
         _addOutsideLiquidity(100_000e18);
         (PactVault v, PactManager m) = _vaultWith(0, 8000, 10_000);
         _depositInto(v, 100e18, 100e18);
         _exitDown();
         uint256 since = hook.outOfRangeSince(address(v));
 
+        vm.expectEmit(true, false, false, true, address(m));
+        emit PactManager.RebalanceUnfunded(curator2, -900, -300);
         vm.prank(curator2);
-        vm.expectPartialRevert(PactVault.DeploymentTooLow.selector);
         m.rebalance(-900, -300);
+        assertEq(v.rebalanceCount(), 0, "position not moved");
         assertEq(hook.outOfRangeSince(address(v)), since, "clock still running");
+        assertEq(m.curatorInfo(curator2).lastActionAt, vm.getBlockTimestamp(), "the attempt counts");
     }
 
     /// @notice Without a minimum and without swaps, the old behaviour is unchanged: the hollow recovery goes
@@ -214,16 +217,29 @@ contract RebalanceSwapTest is PactBase {
     }
 
     /// @notice If the bounded swap can't fund enough, the minimum makes the whole rebalance revert.
-    function test_thinPool_belowMinimum_reverts() public {
+    function test_thinPool_belowMinimum_isRefusedButCounts() public {
         _addOutsideLiquidity(50e18);
         (PactVault v, PactManager m) = _vaultWith(100, 8000, 10_000);
         _depositInto(v, 100e18, 100e18);
         _exitDown();
 
         vm.prank(curator2);
-        vm.expectPartialRevert(PactVault.DeploymentTooLow.selector);
         m.rebalance(-900, -300);
-        assertGt(hook.outOfRangeSince(address(v)), 0);
+        assertEq(v.rebalanceCount(), 0, "position not moved");
+        assertGt(hook.outOfRangeSince(address(v)), 0, "clock still running");
+        assertEq(m.curatorInfo(curator2).lastActionAt, vm.getBlockTimestamp(), "the attempt counts");
+    }
+
+    /// @notice The vault itself still refuses an unfundable range: only the manager turns it into a counted
+    ///         attempt, so nothing can make the vault look active while its money sits idle.
+    function test_thinPool_vaultItselfStillReverts() public {
+        _addOutsideLiquidity(50e18);
+        (PactVault v, PactManager m) = _vaultWith(100, 8000, 10_000);
+        _depositInto(v, 100e18, 100e18);
+        _exitDown();
+        vm.prank(address(m));
+        vm.expectPartialRevert(PactVault.DeploymentTooLow.selector);
+        v.rebalance(-900, -300);
     }
 
     /// @notice The swap never pushes the price out of the new range, even with a loose slippage limit.
@@ -335,7 +351,7 @@ contract RebalanceSwapTest is PactBase {
     ///         successful one never deploys more than the cap or leaves the price outside the range.
     function testFuzz_recovery_respectsBounds(int24 offset, uint16 minDeployed, uint16 exposure) public {
         exposure = uint16(bound(exposure, 1000, BPS));
-        minDeployed = uint16(bound(minDeployed, 0, exposure));
+        minDeployed = uint16(bound(minDeployed, 0, uint256(exposure) * 19 / 20));
         offset = int24(bound(offset, 1, 9)) * 60; // lower edge 60..540 ticks under the price
         _addOutsideLiquidity(100_000e18);
         (PactVault v, PactManager m) = _vaultWith(200, minDeployed, exposure);
@@ -345,14 +361,15 @@ contract RebalanceSwapTest is PactBase {
         int24 hi = lo + 600;
 
         vm.prank(curator2);
-        try m.rebalance(lo, hi) {
+        m.rebalance(lo, hi); // never reverts for a valid range: an unfundable one is a counted attempt
+        if (v.rebalanceCount() == 1) {
             uint256 deployed = _deployedBps(v);
             assertGe(deployed + 1, minDeployed);
             assertLe(deployed, uint256(exposure) + 1);
             int24 tick = _tick();
             assertTrue(tick >= lo && tick < hi);
-        } catch (bytes memory err) {
-            assertEq(bytes4(err), PactVault.DeploymentTooLow.selector);
+        } else {
+            assertGt(hook.outOfRangeSince(address(v)), 0, "an unfunded attempt doesn't stop the clock");
         }
     }
 }

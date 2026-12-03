@@ -50,7 +50,7 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
 3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
 4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
-5. `forge test`, which runs 265 tests in 21 suites, then [Known limitations](#known-limitations).
+5. `forge test`, which runs 270 tests in 22 suites, then [Known limitations](#known-limitations).
 
 ## The mechanism in 30 seconds
 
@@ -138,14 +138,19 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, the call flows, the trust
 
 ## Deployments
 
-| Contract | Sepolia |
-|---|---|
-| PactFactory | [0x8c7E1bA31df9375fb6aE7FFDc7C3930B666d6b77](https://sepolia.etherscan.io/address/0x8c7E1bA31df9375fb6aE7FFDc7C3930B666d6b77) |
-| PactHook | [0xFBbFcc297b5404770dFE9dC1FBf68040095b48c0](https://sepolia.etherscan.io/address/0xFBbFcc297b5404770dFE9dC1FBf68040095b48c0) |
-| CuratorRegistry | [0xA60c902CF2fe78a359f818d033e7ee340789eDc5](https://sepolia.etherscan.io/address/0xA60c902CF2fe78a359f818d033e7ee340789eDc5) |
-| PoolManager (Uniswap v4) | [0xE03A1074c86CFeDd5C142C4F04F1a1536e203543](https://sepolia.etherscan.io/address/0xE03A1074c86CFeDd5C142C4F04F1a1536e203543) |
+The same code is live on two testnets. Each has a WETH/USDC 0.30% pool that started at the Chainlink ETH / USD price, and four demo vaults, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure and the Chainlink price guard at 10%.
 
-Demo vaults (WETH/USDC 0.30%, each with a 2% swap limit, 80% minimum deployed, 100% maximum exposure): Seat A [0xcCEAbE01…97931](https://sepolia.etherscan.io/address/0xcCEAbE019191076f22526CE96b314128c8B97931), Seat B [0x27d64c16…4757](https://sepolia.etherscan.io/address/0x27d64c16cC4834a9d46229B33D33d0cD50Bd4757), Approval [0xF7DD44bf…33B9](https://sepolia.etherscan.io/address/0xF7DD44bf954CB68ed2160B6060A9f3b143bA33B9), 2-of-3 Collaborative [0x7dCAFcDE…5154](https://sepolia.etherscan.io/address/0x7dCAFcDE7d96Dc2AF780Fb1C2050FFA48B4e5154).
+| Contract | Sepolia | Unichain Sepolia |
+|---|---|---|
+| PactFactory | [0xe64C4B0F…7693](https://sepolia.etherscan.io/address/0xe64C4B0F89028f0fbB4164D022ec787abAf77693) | [0x65c96b40…AFf3](https://sepolia.uniscan.xyz/address/0x65c96b406b229834E755bb9b2448d0CAdFC7AFf3) |
+| PactHook | [0x697c1B9e…48c0](https://sepolia.etherscan.io/address/0x697c1B9e6C90008DcedBE07E7C26ffBAd1AE48c0) | [0xB0ad2CD9…C8c0](https://sepolia.uniscan.xyz/address/0xB0ad2CD9a126836903490Dc4655B69f75579C8c0) |
+| CuratorRegistry | [0x0B9f5fba…6A3e](https://sepolia.etherscan.io/address/0x0B9f5fbaC83cfCc2f23BbbE14728C29f55D46A3e) | [0xf1591933…8041](https://sepolia.uniscan.xyz/address/0xf1591933888b76b84688938F4Fe434F937BE8041) |
+| PoolManager (Uniswap v4) | [0xE03A1074…3543](https://sepolia.etherscan.io/address/0xE03A1074c86CFeDd5C142C4F04F1a1536e203543) | [0x00B036B5…62AC](https://sepolia.uniscan.xyz/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) |
+| Chainlink ETH / USD | [0x694AA176…5306](https://sepolia.etherscan.io/address/0x694AA1769357215DE4FAC081bf1f309aDC325306) | [0xd9c93081…6a9a](https://sepolia.uniscan.xyz/address/0xd9c93081210dFc33326B2af4C2c11848095E6a9a) |
+| Vault: Seat A | [0x2e0f8061…a5BB](https://sepolia.etherscan.io/address/0x2e0f80613ca767F52A7AC9D42D848cEd4845a5BB) | [0x2337A985…6E2a](https://sepolia.uniscan.xyz/address/0x2337A98592F6200a548260ec2e3B7000e95d6E2a) |
+| Vault: Seat B | [0x1709b139…2E42](https://sepolia.etherscan.io/address/0x1709b139156dfFF77bbaDbCA4227562CbC9f2E42) | [0x2A840486…b181](https://sepolia.uniscan.xyz/address/0x2A84048671BA0b97cF8442729014aeC67Dd3b181) |
+| Vault: Approval | [0x0dE477A1…ee1A](https://sepolia.etherscan.io/address/0x0dE477A1965325442807D75a5105fb0D8549ee1A) | [0xF61b2e7c…2032](https://sepolia.uniscan.xyz/address/0xF61b2e7c10FDd3647FdDf28EA12AAab5339b2032) |
+| Vault: 2-of-3 Collaborative | [0xb4291d6c…C766](https://sepolia.etherscan.io/address/0xb4291d6c6e1f913D5741C26213f537856F59C766) | [0x0c42617e…2bAd](https://sepolia.uniscan.xyz/address/0x0c42617eAF3b2Bbc1e380a35423a20C76D4D2bAd) |
 
 The app reads its addresses from [`web/src/generated/deployments.json`](web/src/generated/deployments.json), which `npm run sync` writes from the last broadcast.
 
@@ -162,10 +167,10 @@ forge test
 FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foundry 1.10)
 ```
 
-`forge test` and the Solar run each execute the same 265 tests in 21 suites, and all of them pass locally.
+`forge test` and the Solar run each execute the same 270 tests in 22 suites, and all of them pass locally.
 
 <details>
-<summary>What the 21 suites cover</summary>
+<summary>What the 22 suites cover</summary>
 
 | Suite | Covers |
 |---|---|
@@ -173,6 +178,7 @@ FOUNDRY_PROFILE=ci forge test   # the same suite compiled with Solar (needs Foun
 | `PactVault.DepositWithdraw.t.sol`, `PactVault.Hardening.t.sol` | share math, fees, slippage on deposit and withdraw, fuzzed rounding, no overflow in share pricing, mandate validation |
 | `PactVault.Rebalance.t.sol` | every mandate breach reverts, the vault only obeys its manager |
 | `PactManager.Oracle.t.sol` | the Chainlink price guard: a price pushed and held across blocks is refused, a refused curator attempt still counts as their action, approved proposals can't execute against it, the feed's direction and USDC/WETH decimals in both token orders, a stale, broken or non-positive feed steps aside |
+| `PactVault.ReviewFindings.t.sol` | regressions from the independent review: a dust deposit can't get an honest curator slashed, the deployment minimum must leave room under the cap, an in-block front-run can't turn into a slash |
 | `PactVault.RebalanceSwap.t.sol` | recovery after a full exit swaps and deploys at least the minimum, a hollow recovery reverts, the swap stops at its price limit (measured from the start of the block, so a sandwich can't widen it) and never leaves the new range, the exposure cap keeps a reserve, LP value kept within fee + slippage, fuzzed bounds |
 | `PactVault.OutOfRange.t.sol` | clock start and reset, exclusive upper bound, slash timing |
 | `PactVault.BondSlash.t.sol` | bond delay, minimum-bond floor, slash effects, no double slash, withdrawals with a zero bond, curator can't move LP funds |
@@ -284,10 +290,10 @@ VITE_CHAIN_ID=31337 npm run dev      # force local
 ## Known limitations
 
 - **Not audited.** Built for a hackathon. Don't use real funds.
-- **A rebalance's swap needs liquidity near the price.** The vault swaps against the pool. In a pool where only out-of-range vaults hold liquidity, the swap fills almost nothing, so a vault with a minimum deployed share can't recover until other liquidity arrives, and its curators become slashable. Vaults in such pools should set the minimum to 0. The swap size ignores price impact, so a little of the bought token can stay idle.
+- **A rebalance's swap needs liquidity near the price.** The vault swaps against the pool. In a pool where only out-of-range vaults hold liquidity, or for a dust-sized vault, the swap can't fund the deployment minimum. The curator's valid attempt then counts as their action (it emits `RebalanceUnfunded`), so they aren't slashed for what the pool can't fund, but the position doesn't move and the clock and uptime record keep showing it out of range. The swap size ignores price impact, so a little of the bought token can stay idle. The minimum must leave at least 5% of the exposure cap free.
 - **The deployment minimum is checked when a rebalance executes, not when it is proposed.** A proposal whose range the vault can't fund still restarts its proposer's window until it expires.
 - **The clock reads the pool's own price.** The out-of-range clock has no external price reference: the Chainlink feed guards rebalances, not the clock. Whoever is willing to move the pool price into a vault's range, even briefly, restarts its clock. In a pool with little liquidity outside the vaults that is cheap. Rebalances are protected (the start-of-block check within a block, the Chainlink guard across blocks); the clock is not.
-- **The Chainlink guard treats USDC as USD**, and it steps aside when the feed is unusable (older than 2 days, a non-positive answer, or a reverting call) rather than freezing the vault. A curator refused by the guard has their attempt counted, like a proposal nobody could execute. On a testnet nobody arbitrages the pool toward the real price, so a demo vault's guard can start refusing rebalances once ETH moves more than its limit (10%); a swap through the pool brings it back.
+- **The Chainlink guard treats USDC as USD**, and it steps aside when the feed is unusable (older than 2 days, a non-positive answer, or a reverting call) rather than freezing the vault. A curator refused by the guard has their attempt counted, like a proposal nobody could execute. On a testnet nobody arbitrages the pool toward the real price, so a demo vault's guard can start refusing rebalances once ETH moves more than its limit (10%); a swap through the pool brings it back. Because a refused attempt counts, a curator who can move the pool price away from the feed across a block boundary can keep earning that credit while the vault stays out of range: the same class as the clock limitation above, and closed by the same roadmap item.
 - **The exposure cap applies to rebalances.** A vault's first deposit goes entirely into its starting range; the cap takes effect from the first rebalance.
 - **Each new seat holder starts a fresh window.** A curator can't restart their own clock by selling the seat and buying it back, but a seat passed between different addresses gives each of them a full window.
 - **Slash credits go to the shares that exist when the slash lands.** Deposits close while a curator is slashable, which stops same-transaction sniping, but a depositor who enters just before that moment shares the credit with the LPs who sat through the neglect.

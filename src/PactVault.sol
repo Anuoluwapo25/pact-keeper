@@ -158,7 +158,8 @@ contract PactVault is ERC20, ReentrancyGuard, IPactVault, IUnlockCallback {
             m.manager == address(0) || m.minWidthTicks <= 0 || m.minWidthTicks > m.maxWidthTicks
                 || m.maxPriceDeviationBps > BPS || m.minRebalanceInterval >= m.maxOutOfRangeDuration
                 || m.maxSwapSlippageBps > BPS || m.maxExposureBps == 0 || m.maxExposureBps > BPS
-                || m.minDeployedBps > m.maxExposureBps || m.poolKey.currency0.isAddressZero() // ERC20 pools only
+                || uint256(m.minDeployedBps) * 20 > uint256(m.maxExposureBps) * 19 // leave 5% of the cap for fees
+                || m.poolKey.currency0.isAddressZero() // ERC20 pools only
         ) revert InvalidMandate();
 
         poolManager = _poolManager;
