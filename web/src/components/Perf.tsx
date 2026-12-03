@@ -211,7 +211,7 @@ export function SeatCard({ v }: { v: VaultDetail }) {
               disabled={busy || bondUnits < v.config.minBond || balance < total}
               onClick={() =>
                 needsApproval
-                  ? approve(token, sym, v.manager)
+                  ? approve(token, sym, v.manager, total)
                   : send('Buy seat', { address: v.manager, abi: managerAbi, functionName: 'buySeat', args: [seat.buyPrice, priceUnits, bondUnits] })
               }
             >

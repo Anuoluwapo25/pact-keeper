@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { maxUint256, UserRejectedRequestError, type Address, type Hash } from 'viem'
+import { UserRejectedRequestError, type Address, type Hash } from 'viem'
 import { CHAIN, CHAIN_ID, RPC_URL } from './config'
 import { errorAbi, explainError, publicClient, tokenAbi, walletClient } from './chain'
 
@@ -23,7 +23,7 @@ type AppState = {
   switchNetwork: () => Promise<void>
   /** Simulates (so reverts come back with the contract's error name), sends, waits. Returns success. */
   send: (label: string, call: Call) => Promise<boolean>
-  approve: (token: Address, symbol: string, spender: Address) => Promise<boolean>
+  approve: (token: Address, symbol: string, spender: Address, amount: bigint) => Promise<boolean>
   step?: string
   busy: boolean
   txs: TxEntry[]
@@ -150,9 +150,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [account, addTx, dismiss, ensureChain, say],
   )
 
+  // Approves exactly what the next action spends, never an unlimited allowance.
   const approve = useCallback(
-    (token: Address, symbol: string, spender: Address) =>
-      send(`Approve ${symbol}`, { address: token, abi: tokenAbi, functionName: 'approve', args: [spender, maxUint256] }),
+    (token: Address, symbol: string, spender: Address, amount: bigint) =>
+      send(`Approve ${symbol}`, { address: token, abi: tokenAbi, functionName: 'approve', args: [spender, amount] }),
     [send],
   )
 

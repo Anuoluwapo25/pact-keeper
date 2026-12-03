@@ -765,8 +765,8 @@ function ActionPanel({ v, closed, onOwnerFix }: { v: VaultDetail; closed?: strin
     if (!v.depositsOpen) cta = { label: 'Deposits closed', disabled: true }
     else if (amt0 === 0n && amt1 === 0n) cta = { label: 'Enter an amount', disabled: true }
     else if (u && (amt0 > u.bal[0] || amt1 > u.bal[1])) cta = { label: 'Insufficient balance', disabled: true }
-    else if (u && amt0 > u.allowVault[0]) cta = { label: `Approve ${sym0}`, onClick: () => approve(v.key.currency0, sym0, v.address) }
-    else if (u && amt1 > u.allowVault[1]) cta = { label: `Approve ${sym1}`, onClick: () => approve(v.key.currency1, sym1, v.address) }
+    else if (u && amt0 > u.allowVault[0]) cta = { label: `Approve ${sym0}`, onClick: () => approve(v.key.currency0, sym0, v.address, amt0) }
+    else if (u && amt1 > u.allowVault[1]) cta = { label: `Approve ${sym1}`, onClick: () => approve(v.key.currency1, sym1, v.address, amt1) }
     else cta = {
       label: 'Deposit',
       onClick: async () => {
@@ -938,7 +938,7 @@ function CuratorPanel({ v, seat, chainNow }: { v: VaultDetail; seat: CuratorSeat
               <button
                 className="btn btn-secondary btn-sm"
                 disabled={busy || bondAmt === 0n}
-                onClick={() => (needsApproval ? approve(bondToken, bondSym, v.manager) : send('Post bond', { address: v.manager, abi: managerAbi, functionName: 'postBond', args: [bondAmt] }).then((ok) => ok && setBond('')))}
+                onClick={() => (needsApproval ? approve(bondToken, bondSym, v.manager, bondAmt) : send('Post bond', { address: v.manager, abi: managerAbi, functionName: 'postBond', args: [bondAmt] }).then((ok) => ok && setBond('')))}
               >
                 {needsApproval ? `Approve ${bondSym}` : 'Post bond'}
               </button>
@@ -984,7 +984,7 @@ function TestnetTools({ v }: { v: VaultDetail }) {
     const i = zeroForOne ? 0 : 1
     const budget = v.user.bal[i]
     if (budget === 0n) return
-    if (v.user.allowRouter[i] < budget && !(await approve(i === 0 ? v.key.currency0 : v.key.currency1, v.symbols[i], router))) return
+    if (v.user.allowRouter[i] < budget && !(await approve(i === 0 ? v.key.currency0 : v.key.currency1, v.symbols[i], router, budget))) return
     await send('Swap', {
       address: router,
       abi: routerAbi,
