@@ -50,4 +50,19 @@ interface IPactVault {
 
     /// @notice Pulls `amount` of slashed bond from the manager into the LPs' idle balance. Manager only.
     function receiveSlash(uint256 amount, bool inCurrency0) external;
+
+    /// @notice Collects the position's pending trading fees into the vault. Callable by anyone.
+    function collectFees() external;
+
+    /// @notice Tokens attributable to shareholders: position principal plus idle balances.
+    function totalAmounts() external view returns (uint256 amount0, uint256 amount1);
+
+    /// @notice How far the current price is from the start-of-block price, in bps of price.
+    function priceDeviationBps() external view returns (uint256);
+
+    /// @notice The mandate's largest allowed price move within a block, in bps.
+    function maxPriceDeviationBps() external view returns (uint16);
+
+    /// @notice Mints performance-fee shares. Only the vault's manager.
+    function mintFeeShares(address to, uint256 shares) external;
 }

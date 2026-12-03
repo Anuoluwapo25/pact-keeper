@@ -148,6 +148,18 @@ The swapper must already be inside its own `unlock` (`onlyWhenUnlocked`). `PoolM
 
 `feesEarned0` / `feesEarned1` accumulate every fee the position collects. Fees are collected (zero-delta poke) on every deposit, withdrawal and rebalance, and by `collectFees()`, which anyone can call. Rebalances now collect fees *before* removing liquidity, so fees are never mixed into principal. `createdAt` lets the app compute fee APR = fees value ÷ current value, annualised over the vault's age.
 
+## Performance fee (PactManager + PerformanceFee library)
+
+A vault may pay its curators `performanceFeeBps` (at most 20%) of its gain over simply holding. The manager keeps a
+high-water mark in `feeState`: the vault's tokens per share (scaled by 1e36) when it was set. It is set by the first
+`claimPerformanceFee()` or the curators' first move, and only moves again when a fee is paid. A claim (anyone, at most
+once a day) collects fees, values the vault and the mark's bundle at the same start-of-block price, subtracts slash and
+seat-tax credits (kept per share, at the supply they were paid to), and mints `fee × supply / (total − fee)` new shares
+through `PactVault.mintFeeShares` (manager only), split equally among the active, unsuspended curators. It reverts when
+there is no gain, no LPs, a price pushed within the block, or a Chainlink feed that is unusable or disagrees with the
+pool: a fee vault must have the feed, and the claim fails closed. The logic is an external library, run by
+DELEGATECALL in the manager's storage, so PactManager stays under the contract-size limit.
+
 ## PactManager
 
 **Configuration** (fixed at initialization, validated against the number of curators):

@@ -15,6 +15,7 @@ import {IPactHook} from "./interfaces/IPactHook.sol";
 import {IPactManager} from "./interfaces/IPactManager.sol";
 import {ICuratorRegistry} from "./interfaces/ICuratorRegistry.sol";
 import {IAggregatorV3} from "./interfaces/IAggregatorV3.sol";
+import {PerformanceFee} from "./libraries/PerformanceFee.sol";
 
 /// @title PactManager
 /// @notice Decides *who* may move one PactVault's position, and holds its curators' bonds.
@@ -68,6 +69,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         address priceFeed; // Chainlink price feed guarding rebalances (address(0) = no guard)
         bool feedPricesToken1; // true: the feed prices currency1 in currency0 (ETH/USD with WETH as currency1)
         uint16 maxOracleDeviationBps; // largest allowed distance between the pool price and the feed's
+        uint16 performanceFeeBps; // curators' share of the vault's gain over holding (0 = no fee)
     }
 
     struct Curator {
@@ -109,6 +111,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     uint256 public constant MAX_SEAT_PRICE = type(uint128).max; // price × tax rate × elapsed time always fits
     uint256 public constant SEAT_BOND_GRACE = 1 days; // a new holder's price stands this long before their first bond
     uint256 public constant ORACLE_MAX_AGE = 2 days; // an older feed answer is treated as unavailable
+    uint16 public constant MAX_PERFORMANCE_FEE_BPS = 2000; // at most 20% of the gain over holding
     /// @dev PactVault.DeploymentTooLow(uint256).
     bytes4 internal constant DEPLOYMENT_TOO_LOW = bytes4(keccak256("DeploymentTooLow(uint256)"));
 
@@ -157,6 +160,11 @@ contract PactManager is IPactManager, ReentrancyGuard {
     /// @notice Times the seat changed hands through `buySeat`.
     uint32 public seatSales;
 
+    /// @notice Performance-fee high-water mark: the vault's tokens per share (scaled by 1e36) when the last fee was
+    ///         paid or the curators first acted, when it was set, and the bond-token credits per share (slashes,
+    ///         seat tax) paid to LPs since, which are not the curators' gain. See `PerformanceFee`.
+    PerformanceFee.State public feeState;
+
     // ------------------------------------------------------------------
     // Errors and events
     // ------------------------------------------------------------------
@@ -191,6 +199,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
     error AlreadySeatHolder();
     error SeatPriceAboveMax();
     error PriceFarFromOracle(uint256 deviationBps);
+    error NoPerformanceFee();
 
     event Initialized(address indexed vault, address indexed owner, Mode mode, uint8 threshold);
     event CuratorAdded(address indexed curator);
@@ -277,6 +286,12 @@ contract PactManager is IPactManager, ReentrancyGuard {
             revert InvalidConfig();
         }
         if (cfg.seatTaxBpsPerDay > MAX_SEAT_TAX_BPS_PER_DAY) revert InvalidConfig();
+        // A performance fee needs the Chainlink guard: without it, a pool price held across a block boundary could
+        // set the price the gain is measured at.
+        if (
+            cfg.performanceFeeBps > MAX_PERFORMANCE_FEE_BPS
+                || (cfg.performanceFeeBps != 0 && cfg.priceFeed == address(0))
+        ) revert InvalidConfig();
         if (cfg.priceFeed != address(0) && (cfg.maxOracleDeviationBps == 0 || cfg.maxOracleDeviationBps > BPS)) {
             revert InvalidConfig();
         }
@@ -356,6 +371,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
             emit RebalanceBlockedByOracle(msg.sender, tickLower, tickUpper, deviation);
             return;
         }
+        _startFeeBase();
         try vault.rebalance(tickLower, tickUpper) {}
         catch (bytes memory err) {
             // A valid range the vault can't fund (its deployment minimum is out of reach: a pool too thin to swap
@@ -454,6 +470,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         (bool guarded, uint256 deviation) = oracleDeviationBps();
         if (guarded && deviation > _config.maxOracleDeviationBps) revert PriceFarFromOracle(deviation);
         p.status = Status.Executed;
+        _startFeeBase();
         vault.rebalance(p.tickLower, p.tickUpper);
         registry.recordRebalance(p.proposer);
         emit Rebalanced(p.proposer, id, p.tickLower, p.tickUpper);
@@ -517,6 +534,7 @@ contract PactManager is IPactManager, ReentrancyGuard {
         if (toVault > 0) {
             bondToken.forceApprove(address(vault), toVault);
             vault.receiveSlash(toVault, _config.bondIsCurrency0);
+            if (_config.performanceFeeBps != 0) PerformanceFee.addCredit(feeState, vault, toVault);
         }
         if (bounty > 0) bondToken.safeTransfer(msg.sender, bounty);
         emit Slashed(curator, msg.sender, slashAmount, bounty);
@@ -653,7 +671,53 @@ contract PactManager is IPactManager, ReentrancyGuard {
         }
         bondToken.forceApprove(address(vault), owed);
         vault.receiveSlash(owed, _config.bondIsCurrency0);
+        if (_config.performanceFeeBps != 0) PerformanceFee.addCredit(feeState, vault, owed);
         emit SeatTaxPaid(holder, owed);
+    }
+
+    // ------------------------------------------------------------------
+    // Performance fee
+    // ------------------------------------------------------------------
+
+    /// @notice Pays the curators `performanceFeeBps` of the vault's gain over simply holding the tokens it had per
+    ///         share at the high-water mark, as new vault shares split equally among the active, unsuspended
+    ///         curators. Anyone can call it.
+    /// @dev Both bundles are valued at the start-of-block price, so a market move is not a gain; credits from slashes
+    ///      and seat tax are taken out. Reverts within a day of the last payment, while the price has moved within
+    ///      the block past the mandate's limit, while the Chainlink guard objects, or when there is no gain: the mark
+    ///      only moves when a fee is paid, so losses must be made back first. The first call (or the curators' first
+    ///      move) only sets the mark. See `PerformanceFee`.
+    function claimPerformanceFee() external nonReentrant {
+        if (_config.performanceFeeBps == 0) revert NoPerformanceFee();
+        if (feeState.baseAt != 0) {
+            // Fails closed: unlike a rebalance, a fee waits while the feed is unusable (stale, broken, non-positive).
+            (bool guarded, uint256 deviation) = oracleDeviationBps();
+            if (!guarded || deviation > _config.maxOracleDeviationBps) revert PriceFarFromOracle(deviation);
+        }
+        PerformanceFee.claim(
+            feeState, vault, hook, _config.performanceFeeBps, _config.bondIsCurrency0, _feeRecipients()
+        );
+    }
+
+    /// @notice The vault's value per share at the high-water mark and now, in the same unit. See `PerformanceFee`.
+    function performance() external view returns (uint64 baseSetAt, uint256 baseValue, uint256 nowValue) {
+        return PerformanceFee.performance(feeState, vault, hook, _config.bondIsCurrency0);
+    }
+
+    /// @dev Before the curators' first move, the mark is set from the vault as the owner started it.
+    function _startFeeBase() internal {
+        if (feeState.baseAt == 0 && _config.performanceFeeBps != 0) PerformanceFee.start(feeState, vault);
+    }
+
+    function _feeRecipients() internal view returns (address[] memory to) {
+        uint256 n;
+        to = new address[](_activeCurators.length);
+        for (uint256 i; i < _activeCurators.length; ++i) {
+            if (!_curators[_activeCurators[i]].suspended) to[n++] = _activeCurators[i];
+        }
+        assembly ("memory-safe") {
+            mstore(to, n)
+        }
     }
 
     // ------------------------------------------------------------------

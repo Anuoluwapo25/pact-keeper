@@ -54,10 +54,11 @@ contract Handler is Test {
         CollectFees,
         OutsideLiquidity,
         CreateVault,
-        PruneVault
+        PruneVault,
+        ClaimPerformanceFee
     }
 
-    uint256 internal constant N_ACTS = 26;
+    uint256 internal constant N_ACTS = 27;
     uint256 public constant AUTONOMOUS = 0;
     uint256 public constant SEAT = 1;
     uint256 public constant APPROVAL = 2;
@@ -128,6 +129,14 @@ contract Handler is Test {
     uint256 public swapBeyondLimit;
     uint256 public swappedRebalances;
     uint256 public movedAgainstOracle;
+    uint256 public feesPaid;
+    uint256 public feeWithoutGain;
+    uint256 public feeAboveShare;
+    uint256 public feeBelowMark;
+    uint256 public feeAgainstOracle;
+    /// @dev The price feed of the guarded vaults. A real feed updates itself; the handler refreshes this one (same
+    ///      answer, new timestamp) before a fee claim, since a claim fails closed on a stale feed.
+    MockAggregator public oracle;
     mapping(address => uint256) public bondIn;
     mapping(address => uint256) public bondOut;
 
@@ -152,6 +161,10 @@ contract Handler is Test {
         MockERC20(Currency.unwrap(s.key.currency1)).approve(address(s.swapRouter), type(uint256).max);
         MockERC20(Currency.unwrap(s.key.currency0)).approve(address(s.lpRouter), type(uint256).max);
         MockERC20(Currency.unwrap(s.key.currency1)).approve(address(s.lpRouter), type(uint256).max);
+    }
+
+    function setOracle(MockAggregator o) external {
+        oracle = o;
     }
 
     modifier tracked(Act a) {
@@ -433,6 +446,37 @@ contract Handler is Test {
     }
 
     /// @dev Three times in four the reporter targets a curator (active or former) who is slashable now.
+    /// @dev Claims the performance fee of a fee vault (seat, Approval or Collaborative). A payment dilutes that
+    ///      vault's shares, so its per-share check is replaced by the fee's own: paid only on a gain over holding,
+    ///      at most the fee share of it, never taking the LPs below the mark, and never while the guard objects.
+    function claimPerformanceFee(uint256 vSeed, uint256 warpSeed) external {
+        _current = Act.ClaimPerformanceFee;
+        uint256 i = 1 + vSeed % 3;
+        PactManager m = managers[i];
+        PactVault v = vaults[i];
+        if (warpSeed % 2 == 0) _warpTo(block.timestamp + bound(warpSeed, 1 hours, 2 days));
+        try v.collectFees() {} catch {}
+        if (address(oracle) != address(0)) oracle.set(oracle.answer());
+        Snap[] memory before = _snapAll();
+        (uint64 at, uint256 base, uint256 nowValue) = m.performance();
+        bool objects = _guardObjects(m);
+        uint256 supply = v.totalSupply();
+        try m.claimPerformanceFee() {
+            _ok();
+            if (at != 0 && v.totalSupply() > supply) {
+                feesPaid++;
+                before[i].supply = 0; // diluted on purpose: checked below instead
+                (, uint256 newBase,) = m.performance();
+                uint256 bps = m.config().performanceFeeBps;
+                if (nowValue + nowValue / 1e15 <= base) feeWithoutGain++; // per-share amounts round down
+                else if (nowValue - newBase > (nowValue - base) * bps / 10_000 + nowValue / 1e15) feeAboveShare++;
+                if (newBase + nowValue / 1e15 < base) feeBelowMark++;
+                if (objects) feeAgainstOracle++;
+            }
+        } catch {}
+        _checkShareValue(before);
+    }
+
     function slash(uint256 vSeed, uint256 who) external tracked(Act.Slash) {
         PactManager m = managers[vSeed % managers.length];
         address c = who % 4 == 0 ? address(0) : _scan(m, who >> 2, 1);
@@ -604,9 +648,11 @@ contract Handler is Test {
             "collectFees",
             "outsideLiquidity",
             "createVault",
-            "pruneVault"
+            "pruneVault",
+            "claimPerformanceFee"
         ];
         console.log("rebalances that swapped:", swappedRebalances);
+        console.log("performance fees paid:", feesPaid);
         console.log("successful calls per action in this run:");
         for (uint256 i; i < N_ACTS; ++i) {
             console.log(string.concat("  ", names[i]), ok[i]);
@@ -993,6 +1039,7 @@ contract PactInvariantsTest is PactBase {
                 other: other
             })
         );
+        handler.setOracle(oracle);
         MockERC20(Currency.unwrap(currency0)).transfer(address(handler), 1e27);
         MockERC20(Currency.unwrap(currency1)).transfer(address(handler), 1e27);
         targetContract(address(handler));
@@ -1007,10 +1054,14 @@ contract PactInvariantsTest is PactBase {
         PactManager.Config memory collabCfg = _config(PactManager.Mode.Collaborative, 2);
         collabCfg.proposalTtl = 2 days;
         collabCfg.bondIsCurrency0 = false;
+        // The seat-market, Approval and Collaborative vaults charge a 10% performance fee.
+        (seatCfg.performanceFeeBps, approvalCfg.performanceFeeBps, collabCfg.performanceFeeBps) = (1000, 1000, 1000);
         // The seat-market and Collaborative vaults are guarded by a price feed fixed at the starting 1:1 price.
         oracle = new MockAggregator(8, 1e8);
         (seatCfg.priceFeed, seatCfg.maxOracleDeviationBps) = (address(oracle), 300);
         (collabCfg.priceFeed, collabCfg.maxOracleDeviationBps) = (address(oracle), 300);
+        // A performance fee needs the guard, so the Approval vault has it too, with a wider limit.
+        (approvalCfg.priceFeed, approvalCfg.maxOracleDeviationBps) = (address(oracle), 1000);
 
         vs.push(vault);
         ms.push(pact);
@@ -1067,7 +1118,7 @@ contract PactInvariantsTest is PactBase {
     ///      actions and the steps that follow a slash (slash, removeSuspendedCurator, executeCuratorChange) get more
     ///      weight so multi-step sequences complete within a run.
     function _selectors() internal pure returns (bytes4[] memory s) {
-        bytes4[26] memory sel = [
+        bytes4[27] memory sel = [
             Handler.deposit.selector,
             Handler.depositWithMinShares.selector,
             Handler.withdraw.selector,
@@ -1093,9 +1144,10 @@ contract PactInvariantsTest is PactBase {
             Handler.collectFees.selector,
             Handler.outsideLiquidity.selector,
             Handler.createVault.selector,
-            Handler.pruneVault.selector
+            Handler.pruneVault.selector,
+            Handler.claimPerformanceFee.selector
         ];
-        uint8[26] memory weight = [3, 2, 3, 1, 3, 2, 2, 3, 4, 3, 1, 2, 1, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1, 1, 1, 1];
+        uint8[27] memory weight = [3, 2, 3, 1, 3, 2, 2, 3, 4, 3, 1, 2, 1, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1, 1, 1, 1, 3];
         uint256 n;
         for (uint256 i; i < sel.length; ++i) {
             n += weight[i];
@@ -1335,22 +1387,30 @@ contract PactInvariantsTest is PactBase {
     // ---------------------------------------------------------------- LP funds
 
     /// @notice Every LP can always withdraw everything, whatever the manager's state, leaving only the dead shares.
+    ///         Curators paid performance-fee shares are LPs too, and leave with them.
     /// forge-config: default.invariant.runs = 16
     /// forge-config: default.invariant.depth = 400
     function invariant_everyLPCanExitFully() public {
         uint256 snap = vm.snapshotState();
         PactVault[] memory all = _allVaults();
+        address[] memory holders = new address[](lps.length + cs.length);
+        for (uint256 j; j < lps.length; ++j) {
+            holders[j] = lps[j];
+        }
+        for (uint256 j; j < cs.length; ++j) {
+            holders[lps.length + j] = cs[j];
+        }
         for (uint256 i; i < all.length; ++i) {
             PactVault v = all[i];
-            for (uint256 j; j < lps.length; ++j) {
-                uint256 bal = v.balanceOf(lps[j]);
+            for (uint256 j; j < holders.length; ++j) {
+                uint256 bal = v.balanceOf(holders[j]);
                 if (bal == 0) continue;
-                vm.prank(lps[j]);
+                vm.prank(holders[j]);
                 try v.withdraw(bal) {}
                 catch {
                     assertTrue(false, "full withdrawal reverted");
                 }
-                assertEq(v.balanceOf(lps[j]), 0);
+                assertEq(v.balanceOf(holders[j]), 0);
             }
             assertLe(v.totalSupply(), v.MIN_SHARES(), "LP shares left after a full exit");
             assertFalse(v.hasLPs());
@@ -1375,7 +1435,8 @@ contract PactInvariantsTest is PactBase {
         assertEq(handler.shareValueDrops(), 0, string.concat("action ", vm.toString(uint8(handler.lastDropAction()))));
     }
 
-    /// @notice Shares are only held by the LPs and the dead address, which holds exactly MIN_SHARES once minted.
+    /// @notice Shares are only held by the LPs, the curators (performance-fee shares) and the dead address, which
+    ///         holds exactly MIN_SHARES once minted. A curator only holds shares of a fee vault.
     /// forge-config: default.invariant.runs = 16
     /// forge-config: default.invariant.depth = 400
     function invariant_shareSupplyAccounting() public view {
@@ -1385,6 +1446,12 @@ contract PactInvariantsTest is PactBase {
             uint256 sum = v.balanceOf(DEAD);
             for (uint256 j; j < lps.length; ++j) {
                 sum += v.balanceOf(lps[j]);
+            }
+            bool feeVault = PactManager(v.manager()).config().performanceFeeBps > 0;
+            for (uint256 j; j < cs.length; ++j) {
+                uint256 b = v.balanceOf(cs[j]);
+                if (!feeVault) assertEq(b, 0, "curator holds shares of a vault without a fee");
+                sum += b;
             }
             assertEq(v.totalSupply(), sum);
             if (v.totalSupply() > 0) assertEq(v.balanceOf(DEAD), v.MIN_SHARES());
@@ -1472,6 +1539,17 @@ contract PactInvariantsTest is PactBase {
     /// forge-config: default.invariant.depth = 400
     function invariant_noRebalanceAgainstOracle() public view {
         assertEq(handler.movedAgainstOracle(), 0, "rebalanced while the price guard objected");
+    }
+
+    /// @notice A performance fee is only paid on a gain over holding, is at most the vault's fee share of that gain,
+    ///         never takes the LPs below the high-water mark, and is never paid while the Chainlink guard objects.
+    /// forge-config: default.invariant.runs = 16
+    /// forge-config: default.invariant.depth = 400
+    function invariant_performanceFeeBounded() public view {
+        assertEq(handler.feeWithoutGain(), 0, "fee paid without a gain over holding");
+        assertEq(handler.feeAboveShare(), 0, "fee above its share of the gain");
+        assertEq(handler.feeBelowMark(), 0, "fee took the LPs below the mark");
+        assertEq(handler.feeAgainstOracle(), 0, "fee paid while the price guard objected");
     }
 
     /// @notice Whatever was proposed or approved, a vault's range always satisfies its mandate.

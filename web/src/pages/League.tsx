@@ -3,14 +3,15 @@ import { bondAmount, bondSymbol, listVaults, type VaultSummary } from '../lib/da
 import { useLoad } from '../lib/app'
 import { Link, navigate } from '../lib/router'
 import { PageHead } from '../components/Shell'
-import { UptimeCell, UptimeRing, fmtPct } from '../components/Perf'
+import { UptimeCell, UptimeRing, fmtGain, fmtPct } from '../components/Perf'
 import { ModeLabel, StatusBadge } from './Explore'
 import { Avatar, Empty, Loading, PairIcon, ReadError, Tag } from '../ui'
 import { fmtDuration, fmtNum, shortAddr } from '../format'
 
-type SortKey = 'uptime' | 'apr' | 'fees' | 'value'
+type SortKey = 'uptime' | 'hold' | 'apr' | 'fees' | 'value'
 const SORTS: { value: SortKey; label: string }[] = [
   { value: 'uptime', label: 'Uptime' },
+  { value: 'hold', label: 'Vs holding' },
   { value: 'apr', label: 'Fee APR' },
   { value: 'fees', label: 'Fees earned' },
   { value: 'value', label: 'Value managed' },
@@ -18,7 +19,7 @@ const SORTS: { value: SortKey; label: string }[] = [
 
 /** A vault with no value for the metric (no uptime record, too young for an APR) counts as -Infinity, so it ranks last. */
 const metric = (v: VaultSummary, k: SortKey) => {
-  const x = k === 'uptime' ? v.perf.uptime : k === 'apr' ? v.perf.feeApr : k === 'fees' ? v.perf.feesValue : v.tvl
+  const x = k === 'uptime' ? v.perf.uptime : k === 'hold' ? v.perf.vsHold : k === 'apr' ? v.perf.feeApr : k === 'fees' ? v.perf.feesValue : v.tvl
   return Number.isFinite(x) ? x : -Infinity
 }
 /** Higher first. */
@@ -78,6 +79,7 @@ export default function League() {
                     </span>
                   )}
                   <dl className="podium-stats">
+                    <div><dt>Vs holding</dt><dd>{fmtGain(v.perf.vsHold)}</dd></div>
                     <div><dt>Fee APR</dt><dd>{fmtPct(v.perf.feeApr)}</dd></div>
                     <div><dt>Fees</dt><dd>{fmtNum(v.perf.feesValue)} {v.market.quote}</dd></div>
                     <div><dt>Value</dt><dd>{fmtNum(v.tvl)} {v.market.quote}</dd></div>
@@ -100,6 +102,7 @@ export default function League() {
                   <th>Vault</th>
                   <th>Curator</th>
                   <th>Vault uptime</th>
+                  <th className="num-col" title="Value per share against simply holding the tokens, since the performance-fee mark">Vs holding</th>
                   <th className="num-col">Fee APR</th>
                   <th className="num-col">Fees earned</th>
                   <th className="num-col">Value</th>
@@ -132,6 +135,7 @@ export default function League() {
                         )}
                       </td>
                       <td><UptimeCell v={v} /></td>
+                      <td className="num-col num">{fmtGain(v.perf.vsHold)}</td>
                       <td className="num-col num">{fmtPct(v.perf.feeApr)}</td>
                       <td className="num-col num">{fmtNum(v.perf.feesValue)} <span className="subtle">{v.market.quote}</span></td>
                       <td className="num-col num">{fmtNum(v.tvl)} <span className="subtle">{v.market.quote}</span></td>
