@@ -10,12 +10,9 @@ Pact is accountable liquidity for Uniswap v4: a hook and vaults for LPs who hand
 [![Built with Foundry](https://img.shields.io/badge/built%20with-Foundry-lightgrey)](foundry.toml)
 [![Security: unaudited](https://img.shields.io/badge/security-unaudited-red)](SECURITY.md)
 
-**[Live app](https://web-gamma-ruddy-74.vercel.app)** (Sepolia)
-<!-- OWNER-TODO: add the demo video and slides links next to the live app, then delete this comment.
-· **[Demo video](DEMO_VIDEO_URL)** · **[Slides](SLIDES_URL)**
--->
+**[Live app](https://web-gamma-ruddy-74.vercel.app)** (Sepolia) · **[Slides](https://drive.google.com/file/d/1bKALPNOOZeuoKf62ZpUtgGb8WazzT1cv/view)** · **[Demo video](https://youtu.be/yymk-b7WjQU)**
 
-[Architecture](ARCHITECTURE.md) · [Known limitations](#known-limitations) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Hook source](src/PactHook.sol)
+[Architecture](ARCHITECTURE.md) · [Partner integrations](#partner-integrations) · [Known limitations](#known-limitations) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Hook source](src/PactHook.sol)
 
 ## Judges start here
 
@@ -51,6 +48,15 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 3. The slash and the seat market in [`src/PactManager.sol`](src/PactManager.sol): `isSlashable`, `slash`, `buySeat` and `_settleSeatTax`, with their tests in [`test/PactManager.Liability.t.sol`](test/PactManager.Liability.t.sol) and [`test/PactSeats.t.sol`](test/PactSeats.t.sol).
 4. A skim of [`test/PactInvariants.t.sol`](test/PactInvariants.t.sol), the stateful fuzzing campaign.
 5. `forge test`, which runs 294 tests in 23 suites, then [Known limitations](#known-limitations).
+
+## Partner integrations
+
+| Partner | How Pact uses it | Where |
+|---|---|---|
+| **Chainlink** | The ETH / USD feed is a price guard. A rebalance is refused while the pool price is further from Chainlink's than the vault allows (10% on the demo vaults), so a price pushed over several blocks can't steer a vault. The performance fee requires the feed and pays nothing while the feed is unusable or disagrees with the pool. Pools also start at the Chainlink price. | `oracleDeviationBps` in [`PactManager`](src/PactManager.sol), [`PerformanceFee`](src/libraries/PerformanceFee.sol), [`test/PactManager.Oracle.t.sol`](test/PactManager.Oracle.t.sol) |
+| **Unichain** | A full deployment on Unichain Sepolia: hook, factory, registry, a WETH/USDC pool and four demo vaults, all verified on Uniscan. It runs the version before the performance fee. | [Deployments](#deployments) |
+| **Circle** | Every pool and vault uses Circle's USDC, on Sepolia and Unichain Sepolia. The app sends LPs to Circle's faucet for test USDC. | [`script/DeployPact.s.sol`](script/DeployPact.s.sol) |
+| **Brevis** | Not integrated yet. Proven curator track records with Brevis ZK proofs are the first item on the [roadmap](#roadmap). | [Roadmap](#roadmap) |
 
 ## The mechanism in 30 seconds
 

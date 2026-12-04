@@ -39,7 +39,7 @@ export const NETWORK_NAME = IS_LOCAL ? 'Local (anvil)' : IS_UNICHAIN ? 'Unichain
 /** The network's name as Circle's USDC faucet lists it. */
 export const CIRCLE_NETWORK = IS_UNICHAIN ? 'Unichain Sepolia' : 'Ethereum Sepolia'
 
-export const GITHUB = 'https://github.com/Anuoluwapo25/pact-keeper'
+export const GITHUB = 'https://github.com/Anuoluwapo25/pact-liquidity'
 export const FAUCET = IS_UNICHAIN
   ? 'https://superbridge.app/unichain-sepolia' // bridge Sepolia ETH over
   : 'https://cloud.google.com/application/web3/faucet/ethereum/sepolia'

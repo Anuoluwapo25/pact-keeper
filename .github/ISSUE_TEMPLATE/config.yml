@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/Anuoluwapo25/pact-keeper/security/advisories/new
+    url: https://github.com/Anuoluwapo25/pact-liquidity/security/advisories/new
     about: Report vulnerabilities privately here, never in a public issue.
   - name: Known limitations
-    url: https://github.com/Anuoluwapo25/pact-keeper/blob/main/README.md#known-limitations
+    url: https://github.com/Anuoluwapo25/pact-liquidity/blob/main/README.md#known-limitations
     about: Already known and public. Don't report them as bugs or vulnerabilities.
