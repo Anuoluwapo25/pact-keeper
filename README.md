@@ -10,8 +10,7 @@ Pact is accountable liquidity for Uniswap v4: a hook and vaults for LPs who hand
 [![Built with Foundry](https://img.shields.io/badge/built%20with-Foundry-lightgrey)](foundry.toml)
 [![Security: unaudited](https://img.shields.io/badge/security-unaudited-red)](SECURITY.md)
 
-**[Live app](https://web-gamma-ruddy-74.vercel.app)** (Sepolia) · **[Slides](https://claude.ai/artifact/AJNPTHohimAmvadtGDebph)**
-<!-- OWNER-TODO: add " · **[Demo video](URL)**" after the slides link, then delete this comment. -->
+**[Live app](https://web-gamma-ruddy-74.vercel.app)** (Sepolia) · **[Slides](https://claude.ai/artifact/AJNPTHohimAmvadtGDebph)** · **[Demo video](https://youtu.be/yymk-b7WjQU)**
 
 [Architecture](ARCHITECTURE.md) · [Partner integrations](#partner-integrations) · [Known limitations](#known-limitations) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Hook source](src/PactHook.sol)
 
