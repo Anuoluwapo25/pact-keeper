@@ -51,12 +51,13 @@ Then open the address Vite prints, go to `/league` and open Seat B.
 
 ## Partner integrations
 
-| Partner | How Pact uses it | Where |
-|---|---|---|
-| **Chainlink** | The ETH / USD feed is a price guard. A rebalance is refused while the pool price is further from Chainlink's than the vault allows (10% on the demo vaults), so a price pushed over several blocks can't steer a vault. The performance fee requires the feed and pays nothing while the feed is unusable or disagrees with the pool. Pools also start at the Chainlink price. | `oracleDeviationBps` in [`PactManager`](src/PactManager.sol), [`PerformanceFee`](src/libraries/PerformanceFee.sol), [`test/PactManager.Oracle.t.sol`](test/PactManager.Oracle.t.sol) |
-| **Unichain** | A full deployment on Unichain Sepolia: hook, factory, registry, a WETH/USDC pool and four demo vaults, all verified on Uniscan. It runs the version before the performance fee. | [Deployments](#deployments) |
-| **Circle** | Every pool and vault uses Circle's USDC, on Sepolia and Unichain Sepolia. The app sends LPs to Circle's faucet for test USDC. | [`script/DeployPact.s.sol`](script/DeployPact.s.sol) |
-| **Brevis** | Not integrated yet. Proven curator track records with Brevis ZK proofs are the first item on the [roadmap](#roadmap). | [Roadmap](#roadmap) |
+**Chainlink.** We use the Chainlink ETH / USD price feed to protect vaults. If the pool price drifts too far from Chainlink's (10% on our demo vaults), the vault won't rebalance, so nobody can push the price to steer it. The performance fee needs the feed too: no feed, no fee. You can find it in `oracleDeviationBps` in [`PactManager`](src/PactManager.sol), and its tests are in [`test/PactManager.Oracle.t.sol`](test/PactManager.Oracle.t.sol).
+
+**Unichain.** Pact is deployed on Unichain Sepolia: the hook, the factory, a WETH/USDC pool and four demo vaults, all verified. That deployment doesn't have the performance fee yet. Addresses are under [Deployments](#deployments).
+
+**Circle.** Every pool uses Circle's USDC, on both Sepolia and Unichain Sepolia. The app points LPs to Circle's faucet to get test USDC.
+
+**Brevis.** Not integrated yet. It's first on our [roadmap](#roadmap): we want to use Brevis ZK proofs so a curator's track record can follow them across vaults and chains.
 
 ## The mechanism in 30 seconds
 
