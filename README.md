@@ -214,7 +214,7 @@ Tests read the clock with `vm.getBlockTimestamp()` and `vm.getBlockNumber()`, ne
 
 **Who creates what.** The deployer only deploys the protocol, once per network, and has no special powers afterwards. Anyone can create a pool (once per token pair and fee tier), any LP can create a vault in it and becomes that vault's owner, curators register themselves, and other LPs deposit into the vaults they like. The demo vaults exist only so the testnet app isn't empty.
 
-The local deploy and the demo story are under [About 10 minutes: run the local demo](#run-the-local-demo).
+The local deploy and the demo story are under [Run the local demo](#run-the-local-demo).
 
 <details>
 <summary>Deploy to Sepolia or Unichain Sepolia</summary>
