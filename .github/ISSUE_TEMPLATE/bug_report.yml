@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        A security vulnerability doesn't belong here. Report it privately, as the [security policy](https://github.com/Anuoluwapo25/pact-keeper/blob/main/SECURITY.md) explains.
+        A security vulnerability doesn't belong here. Report it privately, as the [security policy](https://github.com/Anuoluwapo25/pact-liquidity/blob/main/SECURITY.md) explains.
 
-        Check the [Known limitations](https://github.com/Anuoluwapo25/pact-keeper/blob/main/README.md#known-limitations) first. They are already known and public, so don't file them again.
+        Check the [Known limitations](https://github.com/Anuoluwapo25/pact-liquidity/blob/main/README.md#known-limitations) first. They are already known and public, so don't file them again.
   - type: dropdown
     id: component
     attributes:
