@@ -14,16 +14,16 @@ Pact is accountable liquidity for Uniswap v4: a hook and vaults for LPs who hand
 
 [Architecture](ARCHITECTURE.md) · [Partner integrations](#partner-integrations) · [Known limitations](#known-limitations) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Hook source](src/PactHook.sol)
 
-## Judges start here
+## Quick start
 
 Built for the Uniswap Hook Incubator, cohort UHI11 (theme: Active Management and Curation). Tags: Curated LP Network · Performance & Strategy · Vault hooks.
 
-### About 2 minutes: read
+### Read
 
 1. The [diagram below](#the-mechanism-in-30-seconds).
 2. The [What is new](#what-is-new) table and the paragraph under it.
 
-### About 10 minutes: run the local demo
+### Run the local demo
 
 Needs [Foundry](https://book.getfoundry.sh/) and Node.js. [`script/local-demo.sh`](script/local-demo.sh) replays the whole story on anvil in about a minute: traders generate fees, the price leaves every range, curators react at different speeds (direct rebalance, owner approval, 2-of-3), Range Desk neglects Seat B for a day and is slashed, Delta Works takes the free seat and fixes it, fees are collected and seat tax is paid. The keys below are anvil's public test keys.
 
@@ -41,7 +41,7 @@ DEMO_CURATOR_KEYS=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78
 
 Then open the address Vite prints, go to `/league` and open Seat B.
 
-### About 30 minutes: read the hook and the tests
+### Read the hook and the tests
 
 1. [`src/PactHook.sol`](src/PactHook.sol) (311 lines): `getHookPermissions`, `_beforeAddLiquidity` (the mandate check on a vault's adds), `_beforeSwap` (the start-of-block price), `_afterSwap` and `_updateRangeStatus` (the out-of-range clock and the uptime record).
 2. Its tests: [`test/PactHook.t.sol`](test/PactHook.t.sol) and [`test/PactHook.Permissions.t.sol`](test/PactHook.Permissions.t.sol).
@@ -214,7 +214,7 @@ Tests read the clock with `vm.getBlockTimestamp()` and `vm.getBlockNumber()`, ne
 
 **Who creates what.** The deployer only deploys the protocol, once per network, and has no special powers afterwards. Anyone can create a pool (once per token pair and fee tier), any LP can create a vault in it and becomes that vault's owner, curators register themselves, and other LPs deposit into the vaults they like. The demo vaults exist only so the testnet app isn't empty.
 
-The local deploy and the demo story are under [About 10 minutes: run the local demo](#about-10-minutes-run-the-local-demo).
+The local deploy and the demo story are under [About 10 minutes: run the local demo](#run-the-local-demo).
 
 <details>
 <summary>Deploy to Sepolia or Unichain Sepolia</summary>
@@ -270,7 +270,7 @@ send --sig "withdraw(address)" "$VAULT"
 
 ## Web app
 
-[![Pact’s landing page with the cobalt and titanium range sculpture beside “Liquidity, on record.”](web/preview.webp)](#about-10-minutes-run-the-local-demo)
+[![Pact’s landing page with the cobalt and titanium range sculpture beside “Liquidity, on record.”](web/preview.webp)](#run-the-local-demo)
 
 [`web/`](web/) is a React + viem app. It contains:
 
